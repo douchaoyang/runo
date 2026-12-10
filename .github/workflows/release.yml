@@ -1,0 +1,207 @@
+name: 鲁诺行车 Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: runo-driving-release
+  cancel-in-progress: false
+
+jobs:
+  build-ios:
+    name: Build unsigned iOS IPA
+    runs-on: macos-latest
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      build: ${{ steps.release.outputs.build }}
+      tag: ${{ steps.release.outputs.tag }}
+      artifact_slug: ${{ steps.release.outputs.artifact_slug }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+
+      - name: Read version from pubspec.yaml
+        id: release
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          current_version="$(ruby -ne 'puts $1 if /^version:\s*(\S+)/' pubspec.yaml)"
+          if [[ -z "${current_version}" ]]; then
+            echo "Could not read version from pubspec.yaml" >&2
+            exit 1
+          fi
+
+          version_name="${current_version%%+*}"
+          if [[ ! "${version_name}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "pubspec.yaml version must look like 1.0.1 or 1.0.1+12, got: ${current_version}" >&2
+            exit 1
+          fi
+
+          if [[ "${current_version}" == *"+"* ]]; then
+            build_number="${current_version##*+}"
+          else
+            build_number="${GITHUB_RUN_NUMBER}"
+          fi
+          if [[ ! "${build_number}" =~ ^[0-9]+$ ]]; then
+            echo "pubspec.yaml build number must be a positive integer, got: ${build_number}" >&2
+            exit 1
+          fi
+
+          echo "Using pubspec.yaml version ${version_name}+${build_number}"
+
+          tag_exists() {
+            git ls-remote --exit-code --tags origin "refs/tags/${1}" >/dev/null 2>&1
+          }
+
+          tag="v${version_name}"
+          if tag_exists "${tag}"; then
+            tag="v${version_name}-${build_number}"
+          fi
+          if tag_exists "${tag}"; then
+            tag="v${version_name}-${build_number}.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "Using release tag ${tag}"
+
+          # Bundle: com.runo.runoDriving · App: 鲁诺行车 / runo_driving
+          artifact_slug="runo-driving-${version_name}+${build_number}"
+
+          echo "version=${version_name}" >> "${GITHUB_OUTPUT}"
+          echo "build=${build_number}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+          echo "artifact_slug=${artifact_slug}" >> "${GITHUB_OUTPUT}"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.44.9"
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build unsigned iOS IPA
+        run: |
+          set -euo pipefail
+
+          flutter build ios --no-codesign --release \
+            --build-name="${{ steps.release.outputs.version }}" \
+            --build-number="${{ steps.release.outputs.build }}"
+
+          mkdir Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -r "${{ steps.release.outputs.artifact_slug }}.ipa" Payload/
+
+          mkdir -p release
+          cp "${{ steps.release.outputs.artifact_slug }}.ipa" ./release/
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: runo-driving-ipa
+          path: ./release/*.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+  create-release:
+    name: Create GitHub Release
+    runs-on: ubuntu-latest
+    needs: [build-ios]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Download IPA artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: runo-driving-ipa
+          path: ./release
+
+      - name: Generate checksums
+        run: |
+          set -euo pipefail
+
+          sha256sum ./release/*.ipa > ./release/SHA256SUMS.txt
+
+          json="{}"
+          for file in ./release/*.ipa; do
+            filename="$(basename "${file}")"
+            checksum="$(sha256sum "${file}" | awk '{ print $1 }')"
+            json="$(echo "${json}" | jq --arg file "${filename}" --arg checksum "${checksum}" '. + {($file): $checksum}')"
+          done
+          echo "${json}" > ./release/checksums.json
+
+      - name: Generate release notes
+        env:
+          VERSION_NAME: ${{ needs.build-ios.outputs.version }}
+          BUILD_NUMBER: ${{ needs.build-ios.outputs.build }}
+          ARTIFACT_SLUG: ${{ needs.build-ios.outputs.artifact_slug }}
+          TAG_NAME: ${{ needs.build-ios.outputs.tag }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git fetch --tags --force >/dev/null 2>&1 || true
+
+          prev_tag="$(git tag --sort=-creatordate --list 'v*' | grep -v "^${TAG_NAME}$" | head -1 || true)"
+          if [[ -n "${prev_tag}" ]]; then
+            commits="$(git log "${prev_tag}..HEAD" --pretty=format:"- %s (%h)" --no-merges || true)"
+            changelog_url="${REPO_URL}/compare/${prev_tag}...${TAG_NAME}"
+          else
+            commits="$(git log -20 --pretty=format:"- %s (%h)" --no-merges || true)"
+            changelog_url=""
+          fi
+          if [[ -z "${commits}" ]]; then
+            commits="- 无新提交记录"
+          fi
+
+          {
+            echo "## 鲁诺行车"
+            echo
+            echo "- 应用：鲁诺行车（\`runo_driving\`）"
+            echo "- Bundle ID：\`com.runo.runoDriving\`"
+            echo "- 版本：\`${VERSION_NAME}\`"
+            echo "- 构建号：\`${BUILD_NUMBER}\`"
+            echo "- Tag：\`${TAG_NAME}\`"
+            echo "- 构建分支：\`${GITHUB_REF_NAME}\`"
+            echo "- 产物：未签名 IPA（可用 Sideloadly / AltStore 等侧载）"
+            echo
+            echo "## 下载"
+            echo
+            echo "- IPA：\`${ARTIFACT_SLUG}.ipa\`"
+            echo "- 校验：\`SHA256SUMS.txt\` / \`checksums.json\`"
+            echo
+            echo "## 更新内容"
+            echo
+            printf '%s\n' "${commits}"
+            if [[ -n "${changelog_url}" ]]; then
+              echo
+              echo "**Full Changelog**: ${changelog_url}"
+            fi
+          } > release-notes.md
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.build-ios.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: 鲁诺行车 ${{ needs.build-ios.outputs.artifact_slug }}
+          body_path: release-notes.md
+          files: |
+            ./release/*.ipa
+            ./release/SHA256SUMS.txt
+            ./release/checksums.json
+          make_latest: true
+          prerelease: false
