@@ -1,7 +1,7 @@
 name: runo_driving
 description: 鲁诺行车 iOS — 连接行车记录仪、查看与下载视频
 publish_to: "none"
-version: 1.0.0+1
+version: 1.0.0+2
 
 environment:
   sdk: ^3.12.2
