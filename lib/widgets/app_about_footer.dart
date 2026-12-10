@@ -1,14 +1,13 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-/// 作者 / GitHub / 版本信息
+/// 作者 / 版本信息：同一行，「@组长」即 GitHub 仓库链接
 class AppAboutFooter extends StatefulWidget {
-  const AppAboutFooter({super.key, this.compact = false});
+  const AppAboutFooter({super.key});
 
-  final bool compact;
-
-  static const author = '@组长';
+  static const author = '组长';
   static const githubUrl = 'https://github.com/douchaoyang/runo';
 
   @override
@@ -17,11 +16,19 @@ class AppAboutFooter extends StatefulWidget {
 
 class _AppAboutFooterState extends State<AppAboutFooter> {
   String _versionLabel = '…';
+  late final TapGestureRecognizer _githubTap;
 
   @override
   void initState() {
     super.initState();
+    _githubTap = TapGestureRecognizer()..onTap = _openGithub;
     _loadVersion();
+  }
+
+  @override
+  void dispose() {
+    _githubTap.dispose();
+    super.dispose();
   }
 
   Future<void> _loadVersion() async {
@@ -29,11 +36,11 @@ class _AppAboutFooterState extends State<AppAboutFooter> {
       final info = await PackageInfo.fromPlatform();
       if (!mounted) return;
       setState(() {
-        _versionLabel = 'v${info.version} (${info.buildNumber})';
+        _versionLabel = info.version;
       });
     } catch (_) {
       if (!mounted) return;
-      setState(() => _versionLabel = 'v—');
+      setState(() => _versionLabel = 'v—v');
     }
   }
 
@@ -46,30 +53,30 @@ class _AppAboutFooterState extends State<AppAboutFooter> {
 
   @override
   Widget build(BuildContext context) {
-    final style = Theme.of(context).textTheme.bodySmall?.copyWith(
-          color: Theme.of(context).colorScheme.onSurfaceVariant,
-        );
-    final gap = widget.compact ? 2.0 : 4.0;
+    final theme = Theme.of(context);
+    final style = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    final linkStyle = style?.copyWith(
+      color: theme.colorScheme.primary,
+      decoration: TextDecoration.underline,
+      decorationColor: theme.colorScheme.primary,
+    );
 
-    return Column(
-      children: [
-        Text('作者 ${AppAboutFooter.author}', style: style, textAlign: TextAlign.center),
-        SizedBox(height: gap),
-        InkWell(
-          onTap: _openGithub,
-          child: Text(
-            AppAboutFooter.githubUrl,
-            style: style?.copyWith(
-              color: Theme.of(context).colorScheme.primary,
-              decoration: TextDecoration.underline,
-              decorationColor: Theme.of(context).colorScheme.primary,
-            ),
-            textAlign: TextAlign.center,
+    return Text.rich(
+      TextSpan(
+        style: style,
+        children: [
+          const TextSpan(text: 'Author@'),
+          TextSpan(
+            text: AppAboutFooter.author,
+            style: linkStyle,
+            recognizer: _githubTap,
           ),
-        ),
-        SizedBox(height: gap),
-        Text('版本 $_versionLabel', style: style, textAlign: TextAlign.center),
-      ],
+          TextSpan(text: ' $_versionLabel'),
+        ],
+      ),
+      textAlign: TextAlign.center,
     );
   }
 }

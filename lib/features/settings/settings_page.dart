@@ -139,7 +139,7 @@ class _SettingsPageState extends State<SettingsPage> {
             '鲁诺行车 · 本地连接记录仪查看与下载录像。',
           ),
           const SizedBox(height: 16),
-          const AppAboutFooter(compact: true),
+          const AppAboutFooter(),
         ],
       ),
     );
