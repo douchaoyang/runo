@@ -17,41 +17,35 @@ class _HomeShellState extends State<HomeShell> {
   final _deviceLibraryKey = GlobalKey<VideoLibraryViewState>();
   final _localLibraryKey = GlobalKey<VideoLibraryViewState>();
 
-  Future<void> _refreshCurrentLibrary() async {
-    final key = _index == 2 ? _deviceLibraryKey : _localLibraryKey;
-    await key.currentState?.refresh();
+  void _onTabSelected(int i) {
+    setState(() => _index = i);
+    // 切到设备页时再拉列表；失败由页面软处理，不卡主界面
+    if (i == 2) {
+      _deviceLibraryKey.currentState?.refresh();
+    } else if (i == 3) {
+      _localLibraryKey.currentState?.refresh();
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final titles = ['连接', '实时', '设备录像', '本地', '设置'];
-    final showRefresh = _index == 2 || _index == 3;
-
     return Scaffold(
-      appBar: AppBar(
-        title: Text(titles[_index]),
-        actions: [
-          if (showRefresh)
-            IconButton(
-              tooltip: '刷新列表',
-              onPressed: _refreshCurrentLibrary,
-              icon: const Icon(Icons.refresh),
-            ),
-        ],
-      ),
-      body: IndexedStack(
-        index: _index,
-        children: [
-          const ConnectPage(),
-          const LivePreviewPage(),
-          VideoLibraryView(key: _deviceLibraryKey, kind: LibraryKind.device),
-          VideoLibraryView(key: _localLibraryKey, kind: LibraryKind.local),
-          const SettingsPage(),
-        ],
+      body: SafeArea(
+        bottom: false,
+        child: IndexedStack(
+          index: _index,
+          children: [
+            const ConnectPage(),
+            const LivePreviewPage(),
+            VideoLibraryView(key: _deviceLibraryKey, kind: LibraryKind.device),
+            VideoLibraryView(key: _localLibraryKey, kind: LibraryKind.local),
+            const SettingsPage(),
+          ],
+        ),
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
-        onDestinationSelected: (i) => setState(() => _index = i),
+        onDestinationSelected: _onTabSelected,
         destinations: const [
           NavigationDestination(icon: Icon(Icons.wifi), label: '连接'),
           NavigationDestination(icon: Icon(Icons.live_tv), label: '实时'),

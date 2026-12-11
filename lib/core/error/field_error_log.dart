@@ -31,12 +31,12 @@ class FieldErrorEntry {
   }
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'at': at.toIso8601String(),
-        'title': title,
-        'detail': detail,
-        'contextLabel': contextLabel,
-      };
+    'id': id,
+    'at': at.toIso8601String(),
+    'title': title,
+    'detail': detail,
+    'contextLabel': contextLabel,
+  };
 
   factory FieldErrorEntry.fromJson(Map<String, dynamic> json) {
     return FieldErrorEntry(
@@ -82,12 +82,14 @@ class FieldErrorLog extends ChangeNotifier {
     await prefs.setString(_prefsKey, encoded);
   }
 
-  /// 记录错误：写入历史并弹出置顶条（需手动关闭）
+  /// 记录错误：写入历史；默认弹出置顶条（需手动关闭）。
+  /// [showBanner]=false 用于预期内的离线/超时，只记日志不挡界面。
   Future<FieldErrorEntry> report({
     required String title,
     required Object error,
     String? contextLabel,
     StackTrace? stackTrace,
+    bool showBanner = true,
   }) async {
     final detail = _formatDetail(error, stackTrace);
     final entry = FieldErrorEntry(
@@ -101,7 +103,9 @@ class FieldErrorLog extends ChangeNotifier {
     if (_entries.length > _maxEntries) {
       _entries.removeRange(_maxEntries, _entries.length);
     }
-    _activeBanner = entry;
+    if (showBanner) {
+      _activeBanner = entry;
+    }
     notifyListeners();
     await _persist();
     return entry;

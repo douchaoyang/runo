@@ -1,38 +1,58 @@
 import 'dart:convert';
 
 import '../../features/library/video_item.dart';
-import 'date_archive.dart';
 import 'device_endpoints.dart';
 
 final _videoExt = RegExp(r'\.(mp4|mov|avi|ts|mkv)$', caseSensitive: false);
 
 /// 解析安卓 `param.cgi?action=list&group=videodir|file&fmt=link` 的 JSON 列表
+/// （Gson `List<LoggerRemoteFolderResult>` / `List<LoggerRemoteFileResult>`）
 class CgiListParser {
   const CgiListParser();
 
   List<String> parseFolders(String body) {
-    final list = _asObjectList(body);
     final folders = <String>[];
-    for (final m in list) {
-      final folder = _str(m, 'folder') ?? _str(m, 'Folder');
-      if (folder != null && folder.isNotEmpty) folders.add(folder);
+    for (final m in _asObjectList(body)) {
+      final folder = _str(m, 'folder');
+      if (folder != null) folders.add(folder);
     }
     return folders;
   }
 
   List<({String folder, String filename})> parseFiles(String body) {
-    final list = _asObjectList(body);
     final files = <({String folder, String filename})>[];
-    for (final m in list) {
-      final folder = _str(m, 'folder') ?? _str(m, 'Folder') ?? '';
-      final filename = _str(m, 'filename') ??
-          _str(m, 'Filename') ??
-          _str(m, 'fileName') ??
-          _str(m, 'name');
-      if (filename == null || filename.isEmpty) continue;
-      files.add((folder: folder, filename: filename));
+    for (final m in _asObjectList(body)) {
+      final filename = _str(m, 'filename');
+      if (filename == null) continue;
+      files.add((folder: _str(m, 'folder') ?? '', filename: filename));
     }
     return files;
+  }
+
+  /// 安卓 `LoggerSDCarFileListAdapter.formatTime`：
+  /// 文件名按 `_` 切 3 段，第 2 段为 8 位日期 `YYYYMMDD`，
+  /// 第 3 段为 10 位，前 6 位为 `HHMMSS`（去扩展名前的末 4 位忽略）。
+  /// 解析失败返回 null。
+  DateTime? parseRecordedAt(String filename) {
+    final dot = filename.lastIndexOf('.');
+    final stem = dot > 0 ? filename.substring(0, dot) : filename;
+    final parts = stem.split('_');
+    if (parts.length != 3) return null;
+    final date = parts[1];
+    final time = parts[2];
+    if (date.length != 8 || time.length < 6) return null;
+    try {
+      return DateTime(
+        int.parse(date.substring(0, 4)),
+        int.parse(date.substring(4, 6)),
+        int.parse(date.substring(6, 8)),
+        int.parse(time.substring(0, 2)),
+        int.parse(time.substring(2, 4)),
+        int.parse(time.substring(4, 6)),
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   VideoItem toVideoItem({
@@ -41,30 +61,29 @@ class CgiListParser {
     required String filename,
   }) {
     final url = DeviceEndpoints.fileUrl(host, folder, filename);
-    // 安卓 FileUtil.getRemoteFileTime：文件名含 YYYYMMDDHHMMSS
-    final stamp = RegExp(r'(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})')
-        .firstMatch(filename);
-    final recordedAt = stamp != null
-        ? DateTime(
-            int.parse(stamp.group(1)!),
-            int.parse(stamp.group(2)!),
-            int.parse(stamp.group(3)!),
-            int.parse(stamp.group(4)!),
-            int.parse(stamp.group(5)!),
-            int.parse(stamp.group(6)!),
-          )
-        : (parseVideoDate(filename, fallback: DateTime.now()) ?? DateTime.now());
-
     return VideoItem(
       id: url,
       name: filename,
-      recordedAt: recordedAt,
+      // 解析不出时回退到目录名（多为 YYYYMMDD），再回退到当前时间
+      recordedAt: parseRecordedAt(filename) ??
+          _fromFolder(folder) ??
+          DateTime.now(),
       source: VideoSource.device,
       remoteUrl: url,
     );
   }
 
   bool isVideoName(String name) => _videoExt.hasMatch(name);
+
+  DateTime? _fromFolder(String folder) {
+    final m = RegExp(r'(\d{4})-?(\d{2})-?(\d{2})').firstMatch(folder);
+    if (m == null) return null;
+    return DateTime(
+      int.parse(m.group(1)!),
+      int.parse(m.group(2)!),
+      int.parse(m.group(3)!),
+    );
+  }
 
   List<Map<String, dynamic>> _asObjectList(String body) {
     final trimmed = body.trim();
@@ -76,17 +95,6 @@ class CgiListParser {
             .whereType<Map>()
             .map((e) => e.map((k, v) => MapEntry(k.toString(), v)))
             .toList();
-      }
-      if (decoded is Map) {
-        for (final key in ['data', 'list', 'files', 'folders', 'result']) {
-          final inner = decoded[key];
-          if (inner is List) {
-            return inner
-                .whereType<Map>()
-                .map((e) => e.map((k, v) => MapEntry(k.toString(), v)))
-                .toList();
-          }
-        }
       }
     } catch (_) {}
     return const [];

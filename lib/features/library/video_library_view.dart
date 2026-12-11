@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../../app_state.dart';
 import '../../core/error/field_error_log.dart';
 import '../../core/protocol/date_archive.dart';
+import '../../core/protocol/device_client.dart';
 import '../player/fullscreen_player_overlay.dart';
 import 'video_item.dart';
 
@@ -31,7 +32,13 @@ class VideoLibraryViewState extends State<VideoLibraryView> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => refresh());
+    // 本地列表可立即加载；设备列表等用户进入该页或下拉时再请求，
+    // 避免启动时后台打网关超时把整个 App 卡住。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (widget.kind == LibraryKind.local) {
+        refresh();
+      }
+    });
   }
 
   Future<void> refresh() async {
@@ -46,16 +53,16 @@ class VideoLibraryViewState extends State<VideoLibraryView> {
       if (widget.kind == LibraryKind.local) {
         items = await app.localVideos.listLocal();
       } else {
-        if (!app.deviceOnline || app.deviceHost == null) {
-          await app.useKnownHost(
-            app.deviceHost ?? '192.168.100.1',
-          );
+        final host = app.deviceHost ?? '192.168.100.1';
+        if (app.deviceHost == null) {
+          await app.useKnownHost(host, probe: false);
         }
         items = await app.device.listAllVideos(
           onStatus: (s) {
             if (mounted) setState(() => _progress = s);
           },
         );
+        app.markDeviceOnline(true);
         // 标记已下载
         final marked = <VideoItem>[];
         for (final v in items) {
@@ -71,6 +78,22 @@ class VideoLibraryViewState extends State<VideoLibraryView> {
         _loading = false;
         _progress = null;
       });
+    } on DeviceOfflineException catch (e, st) {
+      if (!mounted) return;
+      context.read<AppState>().markDeviceOnline(false);
+      setState(() {
+        _loading = false;
+        _error = e.toString();
+        _progress = null;
+      });
+      // 超时/离线属预期：只记日志，不弹置顶条挡界面
+      await context.read<FieldErrorLog>().report(
+        title: '设备暂不可达',
+        error: e,
+        stackTrace: st,
+        contextLabel: '录像库 · device',
+        showBanner: false,
+      );
     } catch (e, st) {
       if (!mounted) return;
       setState(() {
@@ -78,12 +101,17 @@ class VideoLibraryViewState extends State<VideoLibraryView> {
         _error = e.toString();
         _progress = null;
       });
+      final offlineLike =
+          e.toString().contains('超时') ||
+          e.toString().contains('-1001') ||
+          e.toString().contains('timed out');
       await context.read<FieldErrorLog>().report(
-            title: widget.kind == LibraryKind.device ? '刷新设备列表失败' : '刷新本地列表失败',
-            error: e,
-            stackTrace: st,
-            contextLabel: '录像库 · ${widget.kind.name}',
-          );
+        title: widget.kind == LibraryKind.device ? '刷新设备列表失败' : '刷新本地列表失败',
+        error: e,
+        stackTrace: st,
+        contextLabel: '录像库 · ${widget.kind.name}',
+        showBanner: !offlineLike,
+      );
     }
   }
 
@@ -100,10 +128,10 @@ class VideoLibraryViewState extends State<VideoLibraryView> {
       } catch (e) {
         if (mounted) {
           await context.read<FieldErrorLog>().report(
-                title: '写入相册失败（本地文件已保存）',
-                error: e,
-                contextLabel: '下载 · ${item.name}',
-              );
+            title: '写入相册失败（本地文件已保存）',
+            error: e,
+            contextLabel: '下载 · ${item.name}',
+          );
         }
       }
       if (!mounted) return;
@@ -117,19 +145,19 @@ class VideoLibraryViewState extends State<VideoLibraryView> {
     } on DioException catch (e, st) {
       if (!mounted) return;
       await context.read<FieldErrorLog>().report(
-            title: '下载失败',
-            error: 'url=$url\n${e.message}\n$e',
-            stackTrace: st,
-            contextLabel: '下载 · ${item.name}',
-          );
+        title: '下载失败',
+        error: 'url=$url\n${e.message}\n$e',
+        stackTrace: st,
+        contextLabel: '下载 · ${item.name}',
+      );
     } catch (e, st) {
       if (!mounted) return;
       await context.read<FieldErrorLog>().report(
-            title: '下载失败',
-            error: e,
-            stackTrace: st,
-            contextLabel: '下载 · ${item.name}',
-          );
+        title: '下载失败',
+        error: e,
+        stackTrace: st,
+        contextLabel: '下载 · ${item.name}',
+      );
     } finally {
       if (mounted) setState(() => _downloading.remove(item.id));
     }
@@ -149,6 +177,17 @@ class VideoLibraryViewState extends State<VideoLibraryView> {
   Widget build(BuildContext context) {
     return Column(
       children: [
+        Align(
+          alignment: Alignment.centerRight,
+          child: Padding(
+            padding: const EdgeInsets.only(right: 4),
+            child: IconButton(
+              tooltip: '刷新列表',
+              onPressed: _loading ? null : refresh,
+              icon: const Icon(Icons.refresh),
+            ),
+          ),
+        ),
         if (_progress != null)
           LinearProgressIndicator(
             minHeight: 2,
@@ -158,13 +197,13 @@ class VideoLibraryViewState extends State<VideoLibraryView> {
         if (_progress != null)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-            child: Text(_progress!, style: Theme.of(context).textTheme.bodySmall),
+            child: Text(
+              _progress!,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
           ),
         Expanded(
-          child: RefreshIndicator(
-            onRefresh: refresh,
-            child: _buildBody(),
-          ),
+          child: RefreshIndicator(onRefresh: refresh, child: _buildBody()),
         ),
       ],
     );
@@ -189,6 +228,34 @@ class VideoLibraryViewState extends State<VideoLibraryView> {
                   onPressed: refresh,
                   icon: const Icon(Icons.refresh),
                   label: const Text('重试'),
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
+    if (_groups.isEmpty &&
+        !_loading &&
+        _error == null &&
+        widget.kind == LibraryKind.device) {
+      return ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        children: [
+          const SizedBox(height: 80),
+          Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              children: [
+                const Text(
+                  '连上记录仪 Wi‑Fi 后点刷新拉取录像。',
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  onPressed: refresh,
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('刷新设备列表'),
                 ),
               ],
             ),
@@ -248,9 +315,9 @@ class _DaySection extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
           child: Text(
             group.title,
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
+            style: Theme.of(
+              context,
+            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
           ),
         ),
         ...group.items.map((item) {
@@ -260,7 +327,11 @@ class _DaySection extends StatelessWidget {
               item.isLocal ? Icons.video_file : Icons.videocam_outlined,
               color: Theme.of(context).colorScheme.primary,
             ),
-            title: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+            title: Text(
+              item.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
             subtitle: Text(
               [
                 timeFmt.format(item.recordedAt),
@@ -270,18 +341,20 @@ class _DaySection extends StatelessWidget {
             onTap: () => onOpen(item),
             trailing: showDownload
                 ? (downloading
-                    ? const SizedBox(
-                        width: 28,
-                        height: 28,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : IconButton(
-                        tooltip: item.isLocal ? '已下载' : '下载',
-                        onPressed: item.isLocal ? null : () => onDownload(item),
-                        icon: Icon(
-                          item.isLocal ? Icons.download_done : Icons.download,
-                        ),
-                      ))
+                      ? const SizedBox(
+                          width: 28,
+                          height: 28,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : IconButton(
+                          tooltip: item.isLocal ? '已下载' : '下载',
+                          onPressed: item.isLocal
+                              ? null
+                              : () => onDownload(item),
+                          icon: Icon(
+                            item.isLocal ? Icons.download_done : Icons.download,
+                          ),
+                        ))
                 : null,
           );
         }),

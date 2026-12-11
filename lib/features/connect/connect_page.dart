@@ -47,7 +47,9 @@ class _ConnectPageState extends State<ConnectPage> {
           TextButton(
             onPressed: () async {
               await Clipboard.setData(
-                ClipboardData(text: 'SSID: ${creds.ssid}\n密码: ${creds.password}'),
+                ClipboardData(
+                  text: 'SSID: ${creds.ssid}\n密码: ${creds.password}',
+                ),
               );
               if (ctx.mounted) {
                 ScaffoldMessenger.of(ctx).showSnackBar(
@@ -81,7 +83,8 @@ class _ConnectPageState extends State<ConnectPage> {
   Future<void> _useHost() async {
     final app = context.read<AppState>();
     setState(() => _busy = true);
-    await app.useKnownHost(_hostCtrl.text);
+    // 探测失败也立刻结束 busy，不卡界面
+    await app.useKnownHost(_hostCtrl.text, probe: true);
     if (mounted) setState(() => _busy = false);
   }
 
@@ -158,7 +161,11 @@ class _ConnectPageState extends State<ConnectPage> {
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                app.deviceOnline ? '已就绪 · ${app.deviceHost}' : '未设置网关',
+                app.deviceOnline
+                    ? '已连通 · ${app.deviceHost}'
+                    : (app.deviceHost != null
+                          ? '已记下网关 ${app.deviceHost}（待连 Wi‑Fi）'
+                          : '未设置网关'),
               ),
             ),
           ],

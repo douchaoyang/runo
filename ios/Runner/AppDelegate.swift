@@ -57,7 +57,8 @@ import UIKit
           return
         }
         let timeout = (args["timeoutMs"] as? NSNumber)?.doubleValue ?? 5000
-        Self.localGet(url: url, timeoutMs: timeout, result: result)
+        let headers = (args["headers"] as? [String: String]) ?? [:]
+        Self.localGet(url: url, timeoutMs: timeout, headers: headers, result: result)
       case "download":
         guard
           let args = call.arguments as? [String: Any],
@@ -79,11 +80,13 @@ import UIKit
 
   /// 触发 iOS「本地网络」权限弹窗（Safari 能访问不代表 App 已授权）
   private func prepareLocalNetworkPermission() {
-    let params = NWParameters()
+    let params: NWParameters = NWParameters.tcp
     params.includePeerToPeer = true
-    let browser = NWBrowser(for: .bonjour(type: "_http._tcp", domain: nil), using: params)
-    browser.stateUpdateHandler = { _, _ in }
-    browser.start(queue: .main)
+    let descriptor: NWBrowser.Descriptor = NWBrowser.Descriptor.bonjour(type: "_http._tcp", domain: nil)
+    let browser: NWBrowser = NWBrowser(for: descriptor, using: params)
+    browser.stateUpdateHandler = { (_: NWBrowser.State) in }
+    browser.browseResultsChangedHandler = { (_: Set<NWBrowser.Result>, _: Set<NWBrowser.Result.Change>) in }
+    browser.start(queue: DispatchQueue.main)
     localNetworkBrowser = browser
     DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
       self?.localNetworkBrowser?.cancel()
@@ -95,6 +98,7 @@ import UIKit
   private static func localGet(
     url: URL,
     timeoutMs: Double,
+    headers: [String: String],
     result: @escaping FlutterResult
   ) {
     let config = URLSessionConfiguration.ephemeral
@@ -105,6 +109,9 @@ import UIKit
     let session = URLSession(configuration: config)
     var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeoutMs / 1000.0)
     request.httpMethod = "GET"
+    for (key, value) in headers {
+      request.setValue(value, forHTTPHeaderField: key)
+    }
 
     let task = session.dataTask(with: request) { data, response, error in
       if let error = error as NSError? {

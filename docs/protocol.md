@@ -7,13 +7,15 @@
 
 ## 逆向方法与局限（诚实说明）
 
-| 做了什么 | 没做成什么 |
-|----------|------------|
-| 解压 APK，抽 DEX/SO 字符串与类名 | 本机无 JRE，**未能跑 jadx 出完整 Java 源码** |
-| 对齐公开 [Avadesign DP104 API](https://www.avadesign.com.tw/wp-content/uploads/2017/12/DP104_API.pdf) | `LoggerSDCard*` / `LoggerDownloadManager` 字节码级调用图未完整还原 |
-| 确认文件入口 `/link/`、下载 URL 格式串、RTSP path | `/link/` **目录 HTML/JSON 具体结构**仍缺真机采样 |
+| 做了什么 | 仍缺什么 |
+|----------|----------|
+| **jadx 1.5.1 反编译出完整 Java 源码**并逐文件核对 | 真机 JSON/文件名**实样**（响应体未采） |
+| 还原 SK/RK 判型、认证、列表 query、直链、RTSP 拼法 | RTSP 在 iOS 上的实际可播性 |
+| 对齐公开 Avadesign DP104 API 作旁证 | — |
 
-因此：控制面/实时流置信度高；**文件列表解析细节仍是推断 + 通用目录爬取**。
+**以 [`apk_real_urls.md`](./apk_real_urls.md) 为准**；本文件下方部分为早期整理，若有出入以前者为准。
+
+> 早期文档曾漏写：**机型分 SK/RK，RK 需 Basic `admin:admin`**，RTSP 端口 554 且带账号。已在代码与 `apk_real_urls.md` 修正。
 
 ## 两套「网页」不要混
 

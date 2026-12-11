@@ -40,9 +40,9 @@ class _LivePreviewPageState extends State<LivePreviewPage> {
       _error = null;
       _started = false;
     });
-    // 不依赖扫描：直接用已知网关（默认 192.168.100.1）
-    if (!app.deviceOnline || app.deviceHost == null) {
-      await app.useKnownHost(DeviceEndpoints.primaryHost);
+    // 不依赖扫描：直接用已知网关；不在此阻塞探测
+    if (app.deviceHost == null) {
+      await app.useKnownHost(DeviceEndpoints.primaryHost, probe: false);
     }
     final host = app.deviceHost ?? DeviceEndpoints.primaryHost;
     final url = DeviceEndpoints.rtspLive(host, secondary: _secondary);

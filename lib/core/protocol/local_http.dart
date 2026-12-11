@@ -34,6 +34,7 @@ class LocalHttp {
   static Future<LocalHttpResponse> get(
     String url, {
     int timeoutMs = 5000,
+    Map<String, String> headers = const {},
   }) async {
     if (!Platform.isIOS) {
       return const LocalHttpResponse(
@@ -44,10 +45,22 @@ class LocalHttp {
       );
     }
     try {
-      final raw = await _channel.invokeMethod<dynamic>('get', {
-        'url': url,
-        'timeoutMs': timeoutMs,
-      });
+      final raw = await _channel
+          .invokeMethod<dynamic>('get', {
+            'url': url,
+            'timeoutMs': timeoutMs,
+            'headers': headers,
+          })
+          .timeout(
+            Duration(milliseconds: timeoutMs + 800),
+            onTimeout: () => <String, dynamic>{
+              'ok': false,
+              'statusCode': 0,
+              'error': '请求超时',
+              'errorCode': -1001,
+              'body': '',
+            },
+          );
       if (raw is Map) {
         return LocalHttpResponse(
           ok: raw['ok'] == true,
