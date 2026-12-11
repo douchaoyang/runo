@@ -22,6 +22,7 @@ class WifiCredentialsStore {
   static const _ssidKey = 'wifi_ssid';
   static const _passwordKey = 'wifi_password';
   static const _configuredKey = 'wifi_configured';
+  static const _gatewayKey = 'device_gateway_host';
 
   final FlutterSecureStorage _secure;
 
@@ -42,6 +43,16 @@ class WifiCredentialsStore {
     await _secure.write(key: _passwordKey, value: credentials.password);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_configuredKey, true);
+  }
+
+  Future<String?> loadGatewayHost() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_gatewayKey);
+  }
+
+  Future<void> saveGatewayHost(String host) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_gatewayKey, host.trim());
   }
 
   Future<void> clear() async {

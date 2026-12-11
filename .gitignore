@@ -1,6 +1,8 @@
 # FVM
 .fvm/
 
+apk-file/
+
 # Flutter/Dart
 .dart_tool/
 .packages

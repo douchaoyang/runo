@@ -1,8 +1,11 @@
 import Flutter
+import Network
 import UIKit
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+  private var localNetworkBrowser: NWBrowser?
+
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
@@ -12,17 +15,16 @@ import UIKit
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
-    let messenger = engineBridge.pluginRegistry.registrar(forPlugin: "HotspotConnector")?.messenger()
+    let messenger = engineBridge.pluginRegistry.registrar(forPlugin: "RunoNative")?.messenger()
       ?? engineBridge.applicationRegistrar.messenger()
-    let channel = FlutterMethodChannel(
+
+    let hotspot = FlutterMethodChannel(
       name: "com.runo.driving/hotspot",
       binaryMessenger: messenger
     )
-    channel.setMethodCallHandler { call, result in
+    hotspot.setMethodCallHandler { call, result in
       switch call.method {
       case "openWifiSettings":
-        // 个人开发者账号无法使用 Hotspot Configuration entitlement，
-        // 只能打开系统设置，由用户手动加入记录仪 Wi‑Fi。
         if let url = URL(string: UIApplication.openSettingsURLString) {
           UIApplication.shared.open(url, options: [:], completionHandler: nil)
           result(true)
@@ -33,5 +35,147 @@ import UIKit
         result(FlutterMethodNotImplemented)
       }
     }
+
+    let localHttp = FlutterMethodChannel(
+      name: "com.runo.driving/local_http",
+      binaryMessenger: messenger
+    )
+    localHttp.setMethodCallHandler { [weak self] call, result in
+      switch call.method {
+      case "prepareLocalNetwork":
+        self?.prepareLocalNetworkPermission()
+        result(true)
+      case "get":
+        guard
+          let args = call.arguments as? [String: Any],
+          let urlString = args["url"] as? String,
+          let url = URL(string: urlString)
+        else {
+          result(
+            FlutterError(code: "bad_args", message: "url required", details: nil)
+          )
+          return
+        }
+        let timeout = (args["timeoutMs"] as? NSNumber)?.doubleValue ?? 5000
+        Self.localGet(url: url, timeoutMs: timeout, result: result)
+      case "download":
+        guard
+          let args = call.arguments as? [String: Any],
+          let urlString = args["url"] as? String,
+          let savePath = args["savePath"] as? String,
+          let url = URL(string: urlString)
+        else {
+          result(
+            FlutterError(code: "bad_args", message: "url/savePath required", details: nil)
+          )
+          return
+        }
+        Self.localDownload(url: url, savePath: savePath, result: result)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  /// 触发 iOS「本地网络」权限弹窗（Safari 能访问不代表 App 已授权）
+  private func prepareLocalNetworkPermission() {
+    let params = NWParameters()
+    params.includePeerToPeer = true
+    let browser = NWBrowser(for: .bonjour(type: "_http._tcp", domain: nil), using: params)
+    browser.stateUpdateHandler = { _, _ in }
+    browser.start(queue: .main)
+    localNetworkBrowser = browser
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+      self?.localNetworkBrowser?.cancel()
+      self?.localNetworkBrowser = nil
+    }
+  }
+
+  /// 强制走 Wi‑Fi、禁止蜂窝，避免无互联网热点时请求被路由到蜂窝导致失败
+  private static func localGet(
+    url: URL,
+    timeoutMs: Double,
+    result: @escaping FlutterResult
+  ) {
+    let config = URLSessionConfiguration.ephemeral
+    config.allowsCellularAccess = false
+    config.timeoutIntervalForRequest = timeoutMs / 1000.0
+    config.timeoutIntervalForResource = timeoutMs / 1000.0
+    config.waitsForConnectivity = false
+    let session = URLSession(configuration: config)
+    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeoutMs / 1000.0)
+    request.httpMethod = "GET"
+
+    let task = session.dataTask(with: request) { data, response, error in
+      if let error = error as NSError? {
+        result(
+          [
+            "ok": false,
+            "statusCode": 0,
+            "error": error.localizedDescription,
+            "errorCode": error.code,
+            "body": "",
+          ] as [String: Any]
+        )
+        return
+      }
+      let http = response as? HTTPURLResponse
+      let body = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+      result(
+        [
+          "ok": true,
+          "statusCode": http?.statusCode ?? 0,
+          "error": "",
+          "errorCode": 0,
+          "body": String(body.prefix(2000)),
+        ] as [String: Any]
+      )
+    }
+    task.resume()
+  }
+
+  private static func localDownload(
+    url: URL,
+    savePath: String,
+    result: @escaping FlutterResult
+  ) {
+    let config = URLSessionConfiguration.ephemeral
+    config.allowsCellularAccess = false
+    config.timeoutIntervalForRequest = 60
+    config.timeoutIntervalForResource = 60 * 30
+    config.waitsForConnectivity = false
+    let session = URLSession(configuration: config)
+    let task = session.downloadTask(with: url) { tempURL, response, error in
+      if let error = error {
+        result(
+          FlutterError(code: "download_failed", message: error.localizedDescription, details: nil)
+        )
+        return
+      }
+      guard let tempURL = tempURL else {
+        result(
+          FlutterError(code: "download_failed", message: "empty temp file", details: nil)
+        )
+        return
+      }
+      do {
+        let dest = URL(fileURLWithPath: savePath)
+        let fm = FileManager.default
+        if fm.fileExists(atPath: savePath) {
+          try fm.removeItem(at: dest)
+        }
+        try fm.createDirectory(
+          at: dest.deletingLastPathComponent(),
+          withIntermediateDirectories: true
+        )
+        try fm.moveItem(at: tempURL, to: dest)
+        result(true)
+      } catch {
+        result(
+          FlutterError(code: "download_failed", message: error.localizedDescription, details: nil)
+        )
+      }
+    }
+    task.resume()
   }
 }

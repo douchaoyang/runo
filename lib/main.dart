@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import 'app_state.dart';
 import 'core/error/field_error_log.dart';
 import 'core/error/sticky_error_banner.dart';
+import 'core/protocol/local_http.dart';
 import 'features/connect/wifi_setup_page.dart';
 import 'home_shell.dart';
 
@@ -17,6 +18,9 @@ Future<void> main() async {
     DeviceOrientation.landscapeLeft,
     DeviceOrientation.landscapeRight,
   ]);
+
+  // 尽早触发 iOS「本地网络」权限弹窗（与 Safari 权限相互独立）
+  await LocalHttp.prepareLocalNetworkPermission();
 
   final errorLog = FieldErrorLog();
   await errorLog.load();

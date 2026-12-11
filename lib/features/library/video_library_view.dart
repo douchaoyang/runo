@@ -46,11 +46,10 @@ class VideoLibraryViewState extends State<VideoLibraryView> {
       if (widget.kind == LibraryKind.local) {
         items = await app.localVideos.listLocal();
       } else {
-        if (!app.deviceOnline) {
-          final ok = await app.probeDevice();
-          if (!ok) {
-            throw Exception('设备未在线，请先连接记录仪 Wi‑Fi');
-          }
+        if (!app.deviceOnline || app.deviceHost == null) {
+          await app.useKnownHost(
+            app.deviceHost ?? '192.168.100.1',
+          );
         }
         items = await app.device.listAllVideos(
           onStatus: (s) {

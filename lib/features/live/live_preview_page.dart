@@ -40,20 +40,9 @@ class _LivePreviewPageState extends State<LivePreviewPage> {
       _error = null;
       _started = false;
     });
-    if (!app.deviceOnline) {
-      final ok = await app.probeDevice();
-      if (!ok) {
-        const msg = '设备未在线，请先在「连接」页加入热点并探测';
-        setState(() => _error = msg);
-        if (mounted) {
-          await context.read<FieldErrorLog>().report(
-                title: '实时预览无法开始',
-                error: msg,
-                contextLabel: '实时页',
-              );
-        }
-        return;
-      }
+    // 不依赖扫描：直接用已知网关（默认 192.168.100.1）
+    if (!app.deviceOnline || app.deviceHost == null) {
+      await app.useKnownHost(DeviceEndpoints.primaryHost);
     }
     final host = app.deviceHost ?? DeviceEndpoints.primaryHost;
     final url = DeviceEndpoints.rtspLive(host, secondary: _secondary);

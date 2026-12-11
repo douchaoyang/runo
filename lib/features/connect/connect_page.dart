@@ -3,7 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../app_state.dart';
-import '../../core/error/field_error_log.dart';
+import '../../core/protocol/device_endpoints.dart';
 
 class ConnectPage extends StatefulWidget {
   const ConnectPage({super.key});
@@ -14,6 +14,19 @@ class ConnectPage extends StatefulWidget {
 
 class _ConnectPageState extends State<ConnectPage> {
   bool _busy = false;
+  late final TextEditingController _hostCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _hostCtrl = TextEditingController(text: DeviceEndpoints.primaryHost);
+  }
+
+  @override
+  void dispose() {
+    _hostCtrl.dispose();
+    super.dispose();
+  }
 
   Future<void> _guideJoinWifi() async {
     final app = context.read<AppState>();
@@ -25,11 +38,10 @@ class _ConnectPageState extends State<ConnectPage> {
       builder: (ctx) => AlertDialog(
         title: const Text('手动加入记录仪 Wi‑Fi'),
         content: Text(
-          '个人开发者账号无法由 App 自动加网。\n\n'
-          '请在系统设置 → 无线局域网 中连接：\n'
+          '在系统设置 → 无线局域网 连接：\n'
           '名称：${creds.ssid}\n'
           '密码：${creds.password}\n\n'
-          '连上后返回本 App，再点「探测设备」。',
+          '连上后返回 App，点「使用此网关」即可，不用扫描。',
         ),
         actions: [
           TextButton(
@@ -66,17 +78,10 @@ class _ConnectPageState extends State<ConnectPage> {
     if (mounted) setState(() => _busy = false);
   }
 
-  Future<void> _probeOnly() async {
-    setState(() => _busy = true);
+  Future<void> _useHost() async {
     final app = context.read<AppState>();
-    final online = await app.probeDevice();
-    if (!online && mounted) {
-      await context.read<FieldErrorLog>().report(
-            title: '探测设备失败',
-            error: app.statusMessage ?? '未发现记录仪网关',
-            contextLabel: '连接页 · 探测',
-          );
-    }
+    setState(() => _busy = true);
+    await app.useKnownHost(_hostCtrl.text);
     if (mounted) setState(() => _busy = false);
   }
 
@@ -84,46 +89,64 @@ class _ConnectPageState extends State<ConnectPage> {
   Widget build(BuildContext context) {
     final app = context.watch<AppState>();
     final creds = app.credentials;
+    if (app.deviceHost != null &&
+        _hostCtrl.text != app.deviceHost &&
+        !_hostCtrl.selection.isValid) {
+      // keep user edits; only seed once via initState
+    }
 
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
+        Text('连接记录仪', style: Theme.of(context).textTheme.titleLarge),
+        const SizedBox(height: 8),
+        Text(
+          '流程：连上记录仪 Wi‑Fi → 使用网关 ${DeviceEndpoints.primaryHost} → 去实时/录像库。\n'
+          '不必反复扫描。',
+          style: Theme.of(context).textTheme.bodyMedium,
+        ),
+        const SizedBox(height: 16),
         Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('当前 Wi‑Fi 凭据', style: Theme.of(context).textTheme.titleMedium),
+                Text('Wi‑Fi', style: Theme.of(context).textTheme.titleMedium),
                 const SizedBox(height: 8),
                 Text('SSID：${creds?.ssid ?? '未设置'}'),
                 Text('密码：${creds == null ? '未设置' : creds.password}'),
-                const SizedBox(height: 8),
-                Text(
-                  '因个人 Apple 开发者账号不支持 Hotspot 能力，请手动连上记录仪热点后再探测。密码可在设置中修改。',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
               ],
             ),
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _hostCtrl,
+          decoration: const InputDecoration(
+            labelText: '网关 IP',
+            hintText: '192.168.100.1',
+            border: OutlineInputBorder(),
+          ),
+          keyboardType: TextInputType.url,
+        ),
+        const SizedBox(height: 12),
         FilledButton.icon(
-          onPressed: _busy || creds == null ? null : _guideJoinWifi,
-          icon: const Icon(Icons.settings),
-          label: const Text('打开系统设置加入 Wi‑Fi'),
+          onPressed: _busy ? null : _useHost,
+          icon: const Icon(Icons.link),
+          label: const Text('使用此网关（跳过扫描）'),
         ),
         const SizedBox(height: 8),
         OutlinedButton.icon(
-          onPressed: _busy ? null : _probeOnly,
-          icon: const Icon(Icons.search),
-          label: const Text('探测设备'),
+          onPressed: _busy || creds == null ? null : _guideJoinWifi,
+          icon: const Icon(Icons.settings),
+          label: const Text('打开系统设置加入 Wi‑Fi'),
         ),
         const SizedBox(height: 20),
         if (_busy) const Center(child: CircularProgressIndicator()),
         if (app.statusMessage != null) ...[
           const SizedBox(height: 12),
-          Text(app.statusMessage!),
+          SelectableText(app.statusMessage!),
         ],
         const SizedBox(height: 12),
         Row(
@@ -133,8 +156,10 @@ class _ConnectPageState extends State<ConnectPage> {
               color: app.deviceOnline ? Colors.green : Colors.redAccent,
             ),
             const SizedBox(width: 8),
-            Text(
-              app.deviceOnline ? '设备在线 · ${app.deviceHost}' : '设备离线',
+            Expanded(
+              child: Text(
+                app.deviceOnline ? '已就绪 · ${app.deviceHost}' : '未设置网关',
+              ),
             ),
           ],
         ),
