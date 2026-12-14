@@ -7,13 +7,14 @@
 
 ## 已确认实样
 
-| 项 | 实样 |
-| 判型 | `GET /cgi-bin/param.cgi?action=test` → `true=dvr-720P@30,V100` |
-| 目录 | `[{"folder":"2026Y03M20D11H"}, …]` |
-| 文件 | `{"folder":"/mnt/sd/video/pipe0/2026Y03M20D11H","filename":"RUNOREC_20260320_114202.mp4"}` |
-| 直链 | `http://192.168.100.1/link/` + folder + `/` + filename（可含 `link//mnt/...`） |
-| 显示名 | `RUNOREC_20260320_110028.mp4` → `20260320_110028` |
-| RTSP | `rtsp://192.168.100.1:554/cam1/h264`（无账号，VLC 可播） |
+| 项     | 实样                                                                                       |
+| ------ | ------------------------------------------------------------------------------------------ |
+| 判型   | `GET /cgi-bin/param.cgi?action=test` → `true=dvr-720P@30,V100`                             |
+| 目录   | `[{"folder":"2026Y03M20D11H"}, …]`                                                         |
+| 文件   | `{"folder":"/mnt/sd/video/pipe0/2026Y03M20D11H","filename":"RUNOREC_20260320_114202.mp4"}` |
+| 直链   | `http://192.168.100.1/link/` + folder + `/` + filename（可含 `link//mnt/...`）             |
+| 显示名 | `RUNOREC_20260320_110028.mp4` → `20260320_110028`                                          |
+| RTSP   | `rtsp://192.168.100.1:554/cam1/h264`（无账号，VLC 可播）                                   |
 
 ## 业务 URL（SK，无认证）
 
@@ -24,7 +25,7 @@
 
 ## App 连接提示（非协议）
 
-- SSID：`Runo-HIxxxxxx`
+- SSID：`Runo-HIXXXXXX`
 - 密码：`88888888`
 - 用户自行系统设置连 Wi‑Fi；App 不保存凭据。
 
