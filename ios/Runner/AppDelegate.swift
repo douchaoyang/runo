@@ -68,7 +68,14 @@ import UIKit
           )
           return
         }
-        Self.localDownload(url: url, savePath: savePath, result: result)
+        let downloadId = (args["id"] as? String) ?? ""
+        Self.localDownload(
+          url: url,
+          savePath: savePath,
+          downloadId: downloadId,
+          channel: localHttp,
+          result: result
+        )
       default:
         result(FlutterMethodNotImplemented)
       }
@@ -168,6 +175,8 @@ import UIKit
   private static func localDownload(
     url: URL,
     savePath: String,
+    downloadId: String,
+    channel: FlutterMethodChannel,
     result: @escaping FlutterResult
   ) {
     let config = URLSessionConfiguration.ephemeral
@@ -175,38 +184,117 @@ import UIKit
     config.timeoutIntervalForRequest = 60
     config.timeoutIntervalForResource = 60 * 30
     config.waitsForConnectivity = false
-    let session = URLSession(configuration: config)
-    let task = session.downloadTask(with: url) { tempURL, response, error in
-      if let error = error {
-        result(
-          FlutterError(code: "download_failed", message: error.localizedDescription, details: nil)
-        )
-        return
-      }
-      guard let tempURL = tempURL else {
-        result(
-          FlutterError(code: "download_failed", message: "empty temp file", details: nil)
-        )
-        return
-      }
-      do {
-        let dest = URL(fileURLWithPath: savePath)
-        let fm = FileManager.default
-        if fm.fileExists(atPath: savePath) {
-          try fm.removeItem(at: dest)
-        }
-        try fm.createDirectory(
-          at: dest.deletingLastPathComponent(),
-          withIntermediateDirectories: true
-        )
-        try fm.moveItem(at: tempURL, to: dest)
-        result(true)
-      } catch {
-        result(
-          FlutterError(code: "download_failed", message: error.localizedDescription, details: nil)
-        )
-      }
+    let delegate = RunoDownloadDelegate(
+      savePath: savePath,
+      downloadId: downloadId,
+      channel: channel,
+      result: result
+    )
+    // 回调在主线程，便于直接调 Flutter channel
+    let session = URLSession(
+      configuration: config,
+      delegate: delegate,
+      delegateQueue: OperationQueue.main
+    )
+    session.downloadTask(with: url).resume()
+  }
+}
+
+/// 下载并回传进度（received / total）到 Dart。
+private final class RunoDownloadDelegate: NSObject, URLSessionDownloadDelegate {
+  private let savePath: String
+  private let downloadId: String
+  private let channel: FlutterMethodChannel
+  private var result: FlutterResult?
+  private var moveError: Error?
+  private var lastReport = Date.distantPast
+
+  init(
+    savePath: String,
+    downloadId: String,
+    channel: FlutterMethodChannel,
+    result: @escaping FlutterResult
+  ) {
+    self.savePath = savePath
+    self.downloadId = downloadId
+    self.channel = channel
+    self.result = result
+  }
+
+  func urlSession(
+    _ session: URLSession,
+    downloadTask: URLSessionDownloadTask,
+    didWriteData bytesWritten: Int64,
+    totalBytesWritten: Int64,
+    totalBytesExpectedToWrite: Int64
+  ) {
+    let now = Date()
+    // 约 5Hz，避免刷屏
+    if now.timeIntervalSince(lastReport) < 0.2 && totalBytesWritten < totalBytesExpectedToWrite {
+      return
     }
-    task.resume()
+    lastReport = now
+    channel.invokeMethod(
+      "downloadProgress",
+      arguments: [
+        "id": downloadId,
+        "received": totalBytesWritten,
+        "total": totalBytesExpectedToWrite,
+      ] as [String: Any]
+    )
+  }
+
+  func urlSession(
+    _ session: URLSession,
+    downloadTask: URLSessionDownloadTask,
+    didFinishDownloadingTo location: URL
+  ) {
+    do {
+      let dest = URL(fileURLWithPath: savePath)
+      let fm = FileManager.default
+      if fm.fileExists(atPath: savePath) {
+        try fm.removeItem(at: dest)
+      }
+      try fm.createDirectory(
+        at: dest.deletingLastPathComponent(),
+        withIntermediateDirectories: true
+      )
+      try fm.moveItem(at: location, to: dest)
+    } catch {
+      moveError = error
+    }
+  }
+
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    didCompleteWithError error: Error?
+  ) {
+    defer { session.finishTasksAndInvalidate() }
+    guard let result = result else { return }
+    self.result = nil
+    if let error = error {
+      result(
+        FlutterError(code: "download_failed", message: error.localizedDescription, details: nil)
+      )
+      return
+    }
+    if let moveError = moveError {
+      result(
+        FlutterError(code: "download_failed", message: moveError.localizedDescription, details: nil)
+      )
+      return
+    }
+    if let http = task.response as? HTTPURLResponse, http.statusCode >= 400 {
+      result(
+        FlutterError(
+          code: "download_failed",
+          message: "HTTP \(http.statusCode)",
+          details: nil
+        )
+      )
+      return
+    }
+    result(true)
   }
 }

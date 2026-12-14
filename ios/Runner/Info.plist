@@ -39,8 +39,6 @@
 		<string>_http._tcp</string>
 		<string>_rtsp._tcp</string>
 	</array>
-	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>鲁诺行车需要将下载的行车视频保存到相册。</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

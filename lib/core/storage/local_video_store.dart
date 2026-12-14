@@ -81,4 +81,12 @@ class LocalVideoStore {
     final path = await pathForRemoteName(fileName);
     return File(path).exists();
   }
+
+  /// 删除本地已下载文件；不存在视为成功。
+  Future<void> deleteFile(String path) async {
+    final f = File(path);
+    if (await f.exists()) {
+      await f.delete();
+    }
+  }
 }

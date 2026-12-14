@@ -54,14 +54,14 @@ void main() {
     );
   });
 
-  test('直链保留 folder 前导斜杠；RTSP 无账号', () {
+  test('直链去掉 folder 前导斜杠，避免 link//；RTSP 无账号', () {
     expect(
       DeviceEndpoints.fileUrl(
         host,
         '/mnt/sd/video/pipe0/2026Y03M20D11H',
         'RUNOREC_20260320_114202.mp4',
       ),
-      'http://192.168.100.1/link//mnt/sd/video/pipe0/2026Y03M20D11H/RUNOREC_20260320_114202.mp4',
+      'http://192.168.100.1/link/mnt/sd/video/pipe0/2026Y03M20D11H/RUNOREC_20260320_114202.mp4',
     );
     expect(
       DeviceEndpoints.rtspLive(host),

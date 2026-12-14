@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -23,8 +24,8 @@ class _HomeShellState extends State<HomeShell> {
   bool _dialogShowing = false;
 
   Future<void> _onTabSelected(int i) async {
-    // 实时 / 设备：先确认已连接
-    if (i == 1 || i == 2) {
+    // 实时 / 设备：先确认已连接（Debug 跳过，方便自测 RTSP）
+    if (!kDebugMode && (i == 1 || i == 2)) {
       final app = context.read<AppState>();
       if (!app.deviceOnline) {
         if (_dialogShowing || app.connecting) return;

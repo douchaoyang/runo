@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -33,22 +34,32 @@ class DeviceOfflineException implements Exception {
 }
 
 class DeviceClient {
-  DeviceClient({Dio? dio, CgiListParser? parser})
-    : _dio =
-          dio ??
-          Dio(
-            BaseOptions(
-              connectTimeout: const Duration(seconds: 4),
-              receiveTimeout: const Duration(seconds: 15),
-              responseType: ResponseType.plain,
-              validateStatus: (s) => s != null && s < 500,
-            ),
-          ),
-      _parser = parser ?? const CgiListParser();
+  DeviceClient({CgiListParser? parser})
+    : _parser = parser ?? const CgiListParser();
 
   static const _localHttpChannel = MethodChannel('com.runo.driving/local_http');
 
-  final Dio _dio;
+  static final _progressCallbacks = <String, void Function(int, int)>{};
+  static bool _progressHandlerInstalled = false;
+  static int _downloadSeq = 0;
+
+  /// 原生下载进度通过 channel 回调 Dart（id → callback）
+  static void _ensureProgressHandler() {
+    if (_progressHandlerInstalled) return;
+    _progressHandlerInstalled = true;
+    _localHttpChannel.setMethodCallHandler((call) async {
+      if (call.method == 'downloadProgress') {
+        final args = call.arguments as Map<Object?, Object?>;
+        final id = args['id'] as String?;
+        if (id == null) return null;
+        final received = (args['received'] as num?)?.toInt() ?? 0;
+        final total = (args['total'] as num?)?.toInt() ?? -1;
+        _progressCallbacks[id]?.call(received, total);
+      }
+      return null;
+    });
+  }
+
   final CgiListParser _parser;
 
   String? activeHost;
@@ -155,8 +166,22 @@ class DeviceClient {
         );
       }
     }
-    onStatus?.call('共 ${videos.length} 个视频');
-    return videos;
+    final visible = excludeNewestRecording(videos);
+    onStatus?.call('共 ${visible.length} 个视频'
+        '${visible.length < videos.length ? '（已隐藏正在录制）' : ''}');
+    return visible;
+  }
+
+  /// 正在写入的最新一段通常无法完整播放；设备列表去掉 recordedAt 最新一条。
+  /// 仅 1 条时也视为录制中，整表隐藏（避免点开播不了）。
+  static List<VideoItem> excludeNewestRecording(List<VideoItem> videos) {
+    if (videos.isEmpty) return const [];
+    if (videos.length == 1) return const [];
+    VideoItem newest = videos.first;
+    for (final v in videos.skip(1)) {
+      if (v.recordedAt.isAfter(newest.recordedAt)) newest = v;
+    }
+    return videos.where((v) => v.id != newest.id).toList(growable: false);
   }
 
   Future<List<String>> _fetchFolders(
@@ -187,15 +212,22 @@ class DeviceClient {
   }
 
   Future<String> formatSd() async {
-    final host = activeHost ?? DeviceEndpoints.primaryHost;
-    final res = await LocalHttp.get(
-      DeviceEndpoints.formatSd(host),
-      timeoutMs: 30000,
-    );
-    if (!res.httpOk) {
-      throw StateError(res.error ?? 'HTTP ${res.statusCode}');
+    final hosts = <String>{
+      activeHost ?? DeviceEndpoints.primaryHost,
+      DeviceEndpoints.primaryHost,
+      DeviceEndpoints.settingsHost,
+    }.toList();
+    final errors = <String>[];
+    for (final host in hosts) {
+      final url = DeviceEndpoints.formatSd(host);
+      final res = await LocalHttp.get(url, timeoutMs: 30000);
+      try {
+        return _requireCgiSuccess(res, action: 'format', url: url);
+      } catch (e) {
+        errors.add('$host → $e');
+      }
     }
-    return res.body;
+    throw StateError(errors.join('\n'));
   }
 
   Future<String> syncDeviceTime([DateTime? now]) async {
@@ -213,40 +245,204 @@ class DeviceClient {
       second: second,
     );
     final res = await LocalHttp.get(url, timeoutMs: 5000);
-    if (!res.httpOk) {
-      throw StateError(res.error ?? 'HTTP ${res.statusCode}');
-    }
-    return res.body;
+    return _requireCgiSuccess(res, action: 'writeDate', url: url);
   }
 
+  /// 设备常返回 HTTP 200 但正文是 `error: …`；不能只看状态码。
+  String _requireCgiSuccess(
+    LocalHttpResponse res, {
+    required String action,
+    required String url,
+  }) {
+    if (!res.httpOk) {
+      throw StateError(res.error ?? 'HTTP ${res.statusCode}\n$url');
+    }
+    final body = res.body.trim();
+    final lower = body.toLowerCase();
+    if (lower.contains('error') ||
+        lower.contains('fail') ||
+        lower.contains('should is')) {
+      throw StateError(body.isEmpty ? '设备返回失败（$action）\n$url' : body);
+    }
+    if (body.contains('"code"') && !RegExp(r'"code"\s*:\s*"?200"?').hasMatch(body)) {
+      throw StateError(body);
+    }
+    return body.isEmpty ? 'ok' : body;
+  }
+
+  /// 下载到本地；卡死 / 失败后自动重试（默认 3 次）。
+  /// [stallTimeout]：进度长时间无更新则中止本轮并重试。
   Future<void> downloadToFile({
     required String url,
     required String savePath,
     void Function(int received, int total)? onProgress,
     CancelToken? cancelToken,
+    int maxAttempts = 3,
+    Duration stallTimeout = const Duration(seconds: 45),
   }) async {
-    if (Platform.isIOS) {
+    Object? lastError;
+    for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+      final partPath = '$savePath.part.$attempt';
       try {
-        await _localHttpChannel.invokeMethod<void>('download', {
-          'url': url,
-          'savePath': savePath,
-        });
-        final file = File(savePath);
-        if (await file.exists() && await file.length() > 0) {
-          onProgress?.call(await file.length(), await file.length());
-          return;
+        await _downloadOnce(
+          url: url,
+          savePath: partPath,
+          onProgress: onProgress,
+          cancelToken: cancelToken,
+          stallTimeout: stallTimeout,
+        );
+        final part = File(partPath);
+        if (!await part.exists() || await part.length() < 1024) {
+          throw StateError('下载结果过小或缺失（可能未下完）');
         }
-      } catch (_) {}
+        final dest = File(savePath);
+        if (await dest.exists()) {
+          await dest.delete();
+        }
+        await part.rename(savePath);
+        final len = await File(savePath).length();
+        onProgress?.call(len, len);
+        return;
+      } catch (e) {
+        lastError = e;
+        try {
+          final part = File(partPath);
+          if (await part.exists()) await part.delete();
+        } catch (_) {}
+        try {
+          final dest = File(savePath);
+          if (await dest.exists() && await dest.length() < 1024) {
+            await dest.delete();
+          }
+        } catch (_) {}
+        if (attempt >= maxAttempts) break;
+        onProgress?.call(0, -1);
+        await Future<void>.delayed(Duration(seconds: 2 * attempt));
+      }
     }
-    await _dio.download(
-      url,
-      savePath,
-      cancelToken: cancelToken,
-      onReceiveProgress: onProgress,
-      options: Options(
-        responseType: ResponseType.bytes,
-        receiveTimeout: const Duration(minutes: 30),
-      ),
+    throw StateError(
+      '下载失败（已重试 $maxAttempts 次）url=$url\n$lastError',
     );
   }
+
+  Future<void> _downloadOnce({
+    required String url,
+    required String savePath,
+    void Function(int received, int total)? onProgress,
+    CancelToken? cancelToken,
+    required Duration stallTimeout,
+  }) async {
+    Object? nativeError;
+    if (Platform.isIOS) {
+      try {
+        await _withStallWatch(
+          stallTimeout: stallTimeout,
+          onProgress: onProgress,
+          run: (wrapped) async {
+            _ensureProgressHandler();
+            final id = 'dl_${++_downloadSeq}';
+            _progressCallbacks[id] = wrapped;
+            try {
+              await _localHttpChannel.invokeMethod<void>('download', {
+                'url': url,
+                'savePath': savePath,
+                'id': id,
+              });
+            } finally {
+              _progressCallbacks.remove(id);
+            }
+          },
+        );
+        final file = File(savePath);
+        if (await file.exists() && await file.length() > 0) {
+          return;
+        }
+        nativeError = 'native download empty or missing file';
+      } catch (e) {
+        nativeError = e;
+        // 原生卡死也走 Dio 再试一轮；真正 Timeout 同样交给 Dio
+      }
+    }
+
+    final token = cancelToken ?? CancelToken();
+    try {
+      await _withStallWatch(
+        stallTimeout: stallTimeout,
+        onProgress: onProgress,
+        onStall: () {
+          if (!token.isCancelled) token.cancel('stall');
+        },
+        run: (wrapped) async {
+          final downloader = Dio(
+            BaseOptions(
+              connectTimeout: const Duration(seconds: 60),
+              receiveTimeout: const Duration(minutes: 30),
+              sendTimeout: const Duration(seconds: 60),
+              responseType: ResponseType.bytes,
+              validateStatus: (s) => s != null && s < 500,
+            ),
+          );
+          await downloader.download(
+            url,
+            savePath,
+            cancelToken: token,
+            onReceiveProgress: wrapped,
+          );
+        },
+      );
+    } catch (e) {
+      throw StateError(
+        '下载失败 url=$url\nnative=${nativeError ?? "n/a"}\nhttp=$e',
+      );
+    }
+    final file = File(savePath);
+    if (!await file.exists() || await file.length() == 0) {
+      throw StateError(
+        '下载失败 url=$url\nnative=${nativeError ?? "n/a"}\nempty file',
+      );
+    }
+  }
+
+  /// 进度 [stallTimeout] 无更新则抛 [TimeoutException]。
+  Future<void> _withStallWatch({
+    required Duration stallTimeout,
+    required Future<void> Function(void Function(int, int) onProgress) run,
+    void Function(int received, int total)? onProgress,
+    void Function()? onStall,
+  }) async {
+    Timer? stallTimer;
+    final stall = Completer<Object?>();
+
+    void arm() {
+      stallTimer?.cancel();
+      stallTimer = Timer(stallTimeout, () {
+        onStall?.call();
+        if (!stall.isCompleted) {
+          stall.complete(
+            TimeoutException('下载进度超时（${stallTimeout.inSeconds}s 无更新）'),
+          );
+        }
+      });
+    }
+
+    void wrapped(int received, int total) {
+      arm();
+      onProgress?.call(received, total);
+    }
+
+    arm();
+    try {
+      final winner = await Future.any<Object?>([
+        run(wrapped).then<Object?>((_) => null),
+        stall.future,
+      ]);
+      if (winner != null) throw winner;
+    } finally {
+      stallTimer?.cancel();
+      if (!stall.isCompleted) stall.complete(null);
+    }
+  }
 }
+
+
+

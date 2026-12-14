@@ -1,7 +1,7 @@
 name: runo_driving
 description: 鲁诺行车 iOS — 连接行车记录仪、查看与下载视频
 publish_to: "none"
-version: 3.0.0+1
+version: 3.0.1+1
 
 environment:
   sdk: ^3.12.2
@@ -14,19 +14,17 @@ dependencies:
   shared_preferences: ^2.5.3
   path_provider: ^2.1.5
   path: ^1.9.1
-  video_player: ^2.9.5
-  chewie: ^1.11.3
   share_plus: ^10.1.4
   network_info_plus: ^6.1.4
-  gal: ^2.3.1
   intl: ^0.20.2
   collection: ^1.19.1
   url_launcher: ^6.3.1
   connectivity_plus: ^6.1.4
   provider: ^6.1.5
   package_info_plus: ^8.3.0
-  flutter_vlc_player: ^7.4.4
-  video_thumbnail: ^0.5.6
+  media_kit: ^1.2.6
+  media_kit_video: ^2.0.1
+  media_kit_libs_video: ^1.0.7
 dev_dependencies:
   flutter_test:
     sdk: flutter

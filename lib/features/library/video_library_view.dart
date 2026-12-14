@@ -1,11 +1,7 @@
 import 'dart:io';
-import 'dart:typed_data';
 
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
-import 'package:gal/gal.dart';
 import 'package:provider/provider.dart';
-import 'package:video_thumbnail/video_thumbnail.dart';
 
 import '../../app_state.dart';
 import '../../core/error/field_error_log.dart';
@@ -30,8 +26,6 @@ class VideoLibraryViewState extends State<VideoLibraryView> {
   bool _loading = false;
   String? _error;
   String? _progress;
-  final _downloading = <String>{};
-  final _thumbs = <String, Uint8List?>{};
 
   @override
   void initState() {
@@ -75,9 +69,7 @@ class VideoLibraryViewState extends State<VideoLibraryView> {
         _groups = archiveByDateNewestFirst(items);
         _loading = false;
         _progress = null;
-        _thumbs.clear();
       });
-      _prefetchThumbs(items.take(24));
     } on DeviceOfflineException catch (e, st) {
       if (!mounted) return;
       context.read<AppState>().markDeviceOnline(false);
@@ -114,96 +106,95 @@ class VideoLibraryViewState extends State<VideoLibraryView> {
     }
   }
 
-  Future<void> _prefetchThumbs(Iterable<VideoItem> items) async {
-    for (final item in items) {
-      if (!mounted) return;
-      if (_thumbs.containsKey(item.id)) continue;
-      final bytes = await _thumbFor(item);
-      if (!mounted) return;
-      setState(() => _thumbs[item.id] = bytes);
-    }
-  }
-
-  Future<Uint8List?> _thumbFor(VideoItem item) async {
-    try {
-      final path = item.localPath;
-      final url = item.remoteUrl;
-      if (path != null && await File(path).exists()) {
-        return VideoThumbnail.thumbnailData(
-          video: path,
-          imageFormat: ImageFormat.JPEG,
-          maxWidth: 320,
-          quality: 60,
-        );
-      }
-      if (url != null && url.startsWith('http')) {
-        return VideoThumbnail.thumbnailData(
-          video: url,
-          imageFormat: ImageFormat.JPEG,
-          maxWidth: 320,
-          quality: 60,
-        );
-      }
-    } catch (_) {}
-    return null;
-  }
-
-  Future<void> _download(VideoItem item) async {
+  Future<void> _open(VideoItem item) async {
     final app = context.read<AppState>();
-    final url = item.remoteUrl;
-    if (url == null) return;
-    final savePath = await app.localVideos.pathForRemoteName(item.name);
-    setState(() => _downloading.add(item.id));
-    try {
-      await app.device.downloadToFile(url: url, savePath: savePath);
-      try {
-        await Gal.putVideo(savePath);
-      } catch (e) {
-        if (mounted) {
-          await context.read<FieldErrorLog>().report(
-            title: '写入相册失败（本地文件已保存）',
-            error: e,
-            contextLabel: '下载 · ${item.name}',
-          );
-        }
-      }
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('已保存 ${item.label}'),
-          duration: const Duration(seconds: 2),
-        ),
-      );
-      await refresh();
-    } on DioException catch (e, st) {
-      if (!mounted) return;
-      await context.read<FieldErrorLog>().report(
-        title: '下载失败',
-        error: 'url=$url\n${e.message}\n$e',
-        stackTrace: st,
-        contextLabel: '下载 · ${item.name}',
-      );
-    } catch (e, st) {
-      if (!mounted) return;
-      await context.read<FieldErrorLog>().report(
-        title: '下载失败',
-        error: e,
-        stackTrace: st,
-        contextLabel: '下载 · ${item.name}',
-      );
-    } finally {
-      if (mounted) setState(() => _downloading.remove(item.id));
-    }
-  }
-
-  void _open(VideoItem item) {
-    final app = context.read<AppState>();
-    showFullscreenPlayer(
+    // 本地副本每次按文件名在当前容器里解析，不沿用列表里可能过期的绝对路径
+    final resolved = await app.localVideos.pathForRemoteName(item.name);
+    final localExists = await File(resolved).exists();
+    final playItem = localExists
+        ? item.copyWith(localPath: resolved)
+        : item.withoutLocal();
+    final remote = playItem.remoteUrl;
+    final videoUrl = localExists ? resolved : remote;
+    if (!mounted) return;
+    await context.read<FieldErrorLog>().report(
+      title: '打开录像',
+      error: 'videoUrl=${videoUrl ?? "(null)"}\n'
+          'localExists=$localExists\n'
+          'resolved=$resolved\n'
+          'remoteUrl=${playItem.remoteUrl}',
+      contextLabel: '录像库 · ${playItem.label}',
+      showBanner: false,
+    );
+    if (!mounted) return;
+    final changed = await showFullscreenPlayer(
       context,
-      item: item,
+      item: playItem,
       deviceClient: app.device,
       localStore: app.localVideos,
     );
+    if (changed == true && mounted) {
+      await _syncLocalMarks();
+    }
+  }
+
+  /// 下载 / 删除后同步列表：本地页重新扫描；设备页只重算「已下载」标记，不重拉设备列表。
+  Future<void> _syncLocalMarks() async {
+    if (widget.kind == LibraryKind.local) {
+      await refresh();
+      return;
+    }
+    final store = context.read<AppState>().localVideos;
+    final all = <VideoItem>[];
+    for (final g in _groups) {
+      for (final v in g.items) {
+        if (await store.existsForName(v.name)) {
+          all.add(v.copyWith(localPath: await store.pathForRemoteName(v.name)));
+        } else {
+          all.add(v.withoutLocal());
+        }
+      }
+    }
+    if (!mounted) return;
+    setState(() => _groups = archiveByDateNewestFirst(all));
+  }
+
+  Future<void> _deleteLocal(VideoItem item) async {
+    final path = item.localPath;
+    if (path == null) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('删除视频'),
+        content: Text('确定删除本地文件「${item.label}」？此操作不可恢复。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await context.read<AppState>().localVideos.deleteFile(path);
+      await _syncLocalMarks();
+    } catch (e, st) {
+      if (!mounted) return;
+      await context.read<FieldErrorLog>().report(
+        title: '删除失败',
+        error: e,
+        stackTrace: st,
+        contextLabel: '删除 · ${item.name}',
+      );
+    }
   }
 
   @override
@@ -221,19 +212,11 @@ class VideoLibraryViewState extends State<VideoLibraryView> {
             ),
           ),
         ),
-        if (_progress != null)
+        if (_progress != null || _loading)
           LinearProgressIndicator(
             minHeight: 2,
             backgroundColor: Colors.black12,
             color: Theme.of(context).colorScheme.primary,
-          ),
-        if (_progress != null)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-            child: Text(
-              _progress!,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
           ),
         Expanded(
           child: RefreshIndicator(onRefresh: refresh, child: _buildBody()),
@@ -308,209 +291,47 @@ class VideoLibraryViewState extends State<VideoLibraryView> {
 
     return ListView.builder(
       physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(12, 0, 12, 24),
+      padding: const EdgeInsets.fromLTRB(8, 0, 8, 24),
       itemCount: _groups.length,
       itemBuilder: (context, index) {
         final group = _groups[index];
-        return _DayGridSection(
-          group: group,
-          thumbs: _thumbs,
-          showDownload: widget.kind == LibraryKind.device,
-          downloadingIds: _downloading,
-          onOpen: _open,
-          onDownload: _download,
-          onNeedThumb: (item) async {
-            if (_thumbs.containsKey(item.id)) return;
-            final bytes = await _thumbFor(item);
-            if (!mounted) return;
-            setState(() => _thumbs[item.id] = bytes);
-          },
-        );
-      },
-    );
-  }
-}
-
-class _DayGridSection extends StatelessWidget {
-  const _DayGridSection({
-    required this.group,
-    required this.thumbs,
-    required this.showDownload,
-    required this.downloadingIds,
-    required this.onOpen,
-    required this.onDownload,
-    required this.onNeedThumb,
-  });
-
-  final VideoDayGroup group;
-  final Map<String, Uint8List?> thumbs;
-  final bool showDownload;
-  final Set<String> downloadingIds;
-  final void Function(VideoItem) onOpen;
-  final void Function(VideoItem) onDownload;
-  final void Function(VideoItem) onNeedThumb;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(4, 16, 4, 10),
-          child: Text(
-            group.title,
-            style: Theme.of(
-              context,
-            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-          ),
-        ),
-        GridView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          itemCount: group.items.length,
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 2,
-            mainAxisSpacing: 12,
-            crossAxisSpacing: 12,
-            childAspectRatio: 0.92,
-          ),
-          itemBuilder: (context, i) {
-            final item = group.items[i];
-            final thumb = thumbs[item.id];
-            final downloading = downloadingIds.contains(item.id);
-            return _VideoThumbCard(
-              item: item,
-              thumb: thumb,
-              showDownload: showDownload,
-              downloading: downloading,
-              onOpen: () => onOpen(item),
-              onDownload: () => onDownload(item),
-              onVisible: () => onNeedThumb(item),
-            );
-          },
-        ),
-      ],
-    );
-  }
-}
-
-class _VideoThumbCard extends StatefulWidget {
-  const _VideoThumbCard({
-    required this.item,
-    required this.thumb,
-    required this.showDownload,
-    required this.downloading,
-    required this.onOpen,
-    required this.onDownload,
-    required this.onVisible,
-  });
-
-  final VideoItem item;
-  final Uint8List? thumb;
-  final bool showDownload;
-  final bool downloading;
-  final VoidCallback onOpen;
-  final VoidCallback onDownload;
-  final VoidCallback onVisible;
-
-  @override
-  State<_VideoThumbCard> createState() => _VideoThumbCardState();
-}
-
-class _VideoThumbCardState extends State<_VideoThumbCard> {
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => widget.onVisible());
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final item = widget.item;
-    final thumb = widget.thumb;
-    final showDownload = widget.showDownload;
-    final downloading = widget.downloading;
-    final onOpen = widget.onOpen;
-    final onDownload = widget.onDownload;
-    final scheme = Theme.of(context).colorScheme;
-    return Material(
-      color: scheme.surfaceContainerHighest.withValues(alpha: 0.35),
-      borderRadius: BorderRadius.circular(12),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onOpen,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(
-              child: Stack(
-                fit: StackFit.expand,
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 16, 12, 4),
+              child: Text(
+                group.title,
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+              ),
+            ),
+            ...group.items.map(
+              (item) => Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (thumb != null)
-                    Image.memory(thumb, fit: BoxFit.cover)
-                  else
-                    ColoredBox(
-                      color: Colors.black87,
-                      child: Icon(
-                        Icons.videocam_outlined,
-                        color: Colors.white.withValues(alpha: 0.35),
-                        size: 40,
-                      ),
+                  ListTile(
+                    leading: Icon(
+                      item.isLocal ? Icons.videocam : Icons.videocam_outlined,
                     ),
-                  const Center(
-                    child: Icon(
-                      Icons.play_circle_fill,
-                      color: Colors.white70,
-                      size: 48,
-                    ),
+                    title: Text(item.label),
+                    trailing: widget.kind == LibraryKind.local
+                        ? IconButton(
+                            tooltip: '删除',
+                            icon: const Icon(Icons.delete_outline),
+                            onPressed: () => _deleteLocal(item),
+                          )
+                        : const Icon(Icons.chevron_right),
+                    onTap: () => _open(item),
                   ),
-                  if (showDownload)
-                    Positioned(
-                      top: 4,
-                      right: 4,
-                      child: downloading
-                          ? const Padding(
-                              padding: EdgeInsets.all(8),
-                              child: SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            )
-                          : IconButton(
-                              tooltip: item.isLocal ? '已下载' : '下载',
-                              visualDensity: VisualDensity.compact,
-                              onPressed: item.isLocal ? null : onDownload,
-                              icon: Icon(
-                                item.isLocal
-                                    ? Icons.download_done
-                                    : Icons.download,
-                                color: Colors.white,
-                                size: 20,
-                              ),
-                            ),
-                    ),
+                  const Divider(height: 1, indent: 16, endIndent: 16),
                 ],
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(8, 8, 8, 10),
-              child: Text(
-                item.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.center,
-                style: Theme.of(
-                  context,
-                ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
-              ),
-            ),
           ],
-        ),
-      ),
+        );
+      },
     );
   }
 }

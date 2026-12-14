@@ -64,8 +64,10 @@ class AppState extends ChangeNotifier {
     return deviceOnline;
   }
 
-  /// 切 Tab 前确认：已在线则直接 true；否则短探测一次。
+  /// 切 Tab / 设置动作前确认：已在线则直接 true；否则短探测一次。
+  /// Debug 一律视为已连接，方便自测 RTSP / UI，不探测记录仪。
   Future<bool> ensureConnected() async {
+    if (kDebugMode) return true;
     if (deviceOnline) return true;
     if (connecting) {
       // 已有一次连接在进行，等它结束

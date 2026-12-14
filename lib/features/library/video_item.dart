@@ -57,6 +57,18 @@ class VideoItem {
     );
   }
 
+  /// 去掉本地路径（用于删除本地副本后刷新设备列表标记）
+  VideoItem withoutLocal() => VideoItem(
+    id: id,
+    name: name,
+    displayName: displayName,
+    recordedAt: recordedAt,
+    source: source,
+    remoteUrl: remoteUrl,
+    localPath: null,
+    sizeBytes: sizeBytes,
+  );
+
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||

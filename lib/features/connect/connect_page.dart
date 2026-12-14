@@ -18,10 +18,7 @@ class ConnectPage extends StatelessWidget {
       children: [
         Text('连接记录仪', style: theme.textTheme.titleLarge),
         const SizedBox(height: 8),
-        Text(
-          '请先到系统设置连接记录仪热点，再点「连接行车记录仪」。',
-          style: theme.textTheme.bodyMedium,
-        ),
+        Text('请先连接「行车记录仪」。', style: theme.textTheme.bodyMedium),
         const SizedBox(height: 20),
         Container(
           width: double.infinity,

@@ -15,7 +15,22 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   bool _busy = false;
-  String? _deviceMsg;
+
+  Future<void> _showResult(String title, String message, {bool ok = true}) {
+    return showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: SelectableText(message),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('知道了'),
+          ),
+        ],
+      ),
+    );
+  }
 
   Future<void> _runDeviceAction(
     String label,
@@ -24,11 +39,12 @@ class _SettingsPageState extends State<SettingsPage> {
     String? confirmText,
   }) async {
     final app = context.read<AppState>();
+    // Debug 下 ensureConnected 直接 true；Release 仍会探测
     if (!app.deviceOnline) {
       final ok = await app.ensureConnected();
       if (!mounted) return;
       if (!ok) {
-        setState(() => _deviceMsg = '未连接行车记录仪，无法执行$label');
+        await _showResult('无法执行', '未连接行车记录仪，无法执行$label', ok: false);
         return;
       }
     }
@@ -52,17 +68,14 @@ class _SettingsPageState extends State<SettingsPage> {
       );
       if (go != true) return;
     }
-    setState(() {
-      _busy = true;
-      _deviceMsg = '正在$label…';
-    });
+    setState(() => _busy = true);
     try {
       final body = await action();
       if (!mounted) return;
-      setState(() => _deviceMsg = '$label完成\n${body.trim()}');
+      await _showResult('$label成功', body.trim().isEmpty ? '操作已完成' : body.trim());
     } catch (e) {
       if (!mounted) return;
-      setState(() => _deviceMsg = '$label失败：$e');
+      await _showResult('$label失败', e.toString(), ok: false);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -87,11 +100,11 @@ class _SettingsPageState extends State<SettingsPage> {
           onPressed: _busy
               ? null
               : () => _runDeviceAction(
-                  '格式化 SD 卡',
-                  () => app.device.formatSd(),
-                  confirmDestructive: true,
-                  confirmText: '将清空记录仪 SD 卡上的全部录像，且不可恢复。确认格式化？',
-                ),
+                    '格式化 SD 卡',
+                    () => app.device.formatSd(),
+                    confirmDestructive: true,
+                    confirmText: '将清空记录仪 SD 卡上的全部录像，且不可恢复。确认格式化？',
+                  ),
           child: const Text('格式化 SD 卡'),
         ),
         const SizedBox(height: 8),
@@ -99,9 +112,9 @@ class _SettingsPageState extends State<SettingsPage> {
           onPressed: _busy
               ? null
               : () => _runDeviceAction(
-                  '同步设备时间',
-                  () => app.device.syncDeviceTime(),
-                ),
+                    '同步设备时间',
+                    () => app.device.syncDeviceTime(),
+                  ),
           child: const Text('同步设备时间'),
         ),
         SwitchListTile(
@@ -115,17 +128,12 @@ class _SettingsPageState extends State<SettingsPage> {
           const SizedBox(height: 12),
           const LinearProgressIndicator(),
         ],
-        if (_deviceMsg != null) ...[
-          const SizedBox(height: 8),
-          SelectableText(_deviceMsg!),
-        ],
         const SizedBox(height: 28),
         Text('真机问题记录', style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 8),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('记录真机问题'),
-          subtitle: const Text('开启后出错会写入历史并可置顶显示'),
           value: log.enabled,
           onChanged: (v) => log.setEnabled(v),
         ),
