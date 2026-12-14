@@ -1,14 +1,13 @@
-# APK 真实设备地址清单（真机已采样）
+# APK 真实设备地址清单（真机采样）
 
 来源：`鲁诺行车卫士` APK（jadx）+ 2026-03-20 手机 Safari / VLC 采样。  
-**本机为 SK**：`action=test` → `true=dvr-720P@30,V100`。RK 分支已从 App 删除。
+**本机为 SK**：`action=test` → `true=dvr-720P@30,V100`。
 
 ---
 
 ## 已确认实样
 
 | 项 | 实样 |
-|----|------|
 | 判型 | `GET /cgi-bin/param.cgi?action=test` → `true=dvr-720P@30,V100` |
 | 目录 | `[{"folder":"2026Y03M20D11H"}, …]` |
 | 文件 | `{"folder":"/mnt/sd/video/pipe0/2026Y03M20D11H","filename":"RUNOREC_20260320_114202.mp4"}` |
@@ -35,4 +34,4 @@
 - [x] B 目录列表
 - [x] C 文件列表（含 filename）
 - [x] D 单文件可取
-- [x] E VLC RTSP 可播（App 内改用 flutter_vlc_player）
+- [x] E VLC RTSP 可播
