@@ -49,31 +49,45 @@ class FieldErrorEntry {
   }
 }
 
-/// 上车真机问题记录：落盘 + 当前置顶错误条（不自动消失）
+/// 上车真机问题记录：默认关闭；开启后落盘 + 可选置顶条。
 class FieldErrorLog extends ChangeNotifier {
   static const _prefsKey = 'field_error_log_v1';
+  static const _enabledKey = 'field_error_log_enabled_v1';
   static const _maxEntries = 200;
 
   final List<FieldErrorEntry> _entries = [];
   FieldErrorEntry? _activeBanner;
+  bool _enabled = false;
 
   List<FieldErrorEntry> get entries => List.unmodifiable(_entries);
   FieldErrorEntry? get activeBanner => _activeBanner;
   int get count => _entries.length;
+  bool get enabled => _enabled;
 
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
+    _enabled = prefs.getBool(_enabledKey) ?? false;
     final raw = prefs.getString(_prefsKey);
-    if (raw == null || raw.isEmpty) return;
-    try {
-      final list = (jsonDecode(raw) as List).cast<Map<String, dynamic>>();
-      _entries
-        ..clear()
-        ..addAll(list.map(FieldErrorEntry.fromJson));
-      notifyListeners();
-    } catch (_) {
-      // 忽略损坏日志
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final list = (jsonDecode(raw) as List).cast<Map<String, dynamic>>();
+        _entries
+          ..clear()
+          ..addAll(list.map(FieldErrorEntry.fromJson));
+      } catch (_) {}
     }
+    notifyListeners();
+  }
+
+  Future<void> setEnabled(bool value) async {
+    if (_enabled == value) return;
+    _enabled = value;
+    if (!value) {
+      _activeBanner = null;
+    }
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_enabledKey, value);
   }
 
   Future<void> _persist() async {
@@ -82,15 +96,15 @@ class FieldErrorLog extends ChangeNotifier {
     await prefs.setString(_prefsKey, encoded);
   }
 
-  /// 记录错误：写入历史；默认弹出置顶条（需手动关闭）。
-  /// [showBanner]=false 用于预期内的离线/超时，只记日志不挡界面。
-  Future<FieldErrorEntry> report({
+  /// 关闭时直接 no-op；开启时写入历史，[showBanner] 控制是否置顶。
+  Future<FieldErrorEntry?> report({
     required String title,
     required Object error,
     String? contextLabel,
     StackTrace? stackTrace,
     bool showBanner = true,
   }) async {
+    if (!_enabled) return null;
     final detail = _formatDetail(error, stackTrace);
     final entry = FieldErrorEntry(
       id: DateTime.now().microsecondsSinceEpoch.toString(),

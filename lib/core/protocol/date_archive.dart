@@ -36,7 +36,11 @@ String formatArchiveDay(DateTime day) => DateFormat('yyyy-MM-dd').format(day);
 List<VideoDayGroup> archiveByDateNewestFirst(Iterable<VideoItem> items) {
   final map = <DateTime, List<VideoItem>>{};
   for (final item in items) {
-    final day = DateTime(item.recordedAt.year, item.recordedAt.month, item.recordedAt.day);
+    final day = DateTime(
+      item.recordedAt.year,
+      item.recordedAt.month,
+      item.recordedAt.day,
+    );
     map.putIfAbsent(day, () => []).add(item);
   }
   final days = map.keys.toList()..sort((a, b) => b.compareTo(a));
@@ -65,5 +69,6 @@ class VideoDayGroup {
           const ListEquality<VideoItem>().equals(items, other.items);
 
   @override
-  int get hashCode => Object.hash(day, const ListEquality<VideoItem>().hash(items));
+  int get hashCode =>
+      Object.hash(day, const ListEquality<VideoItem>().hash(items));
 }

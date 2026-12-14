@@ -26,6 +26,12 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>prefs</string>
+		<string>App-Prefs</string>
+		<string>Prefs</string>
+	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>鲁诺行车需要访问本地网络以连接行车记录仪并浏览、下载录像。</string>
 	<key>NSBonjourServices</key>

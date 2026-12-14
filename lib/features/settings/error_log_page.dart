@@ -13,7 +13,10 @@ class ErrorLogPage extends StatelessWidget {
     await Clipboard.setData(ClipboardData(text: log.exportAll()));
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('已复制全部问题记录'), duration: Duration(seconds: 2)),
+      const SnackBar(
+        content: Text('已复制全部问题记录'),
+        duration: Duration(seconds: 2),
+      ),
     );
   }
 
@@ -23,7 +26,9 @@ class ErrorLogPage extends StatelessWidget {
     await Share.share(
       text,
       subject: '鲁诺行车-问题记录',
-      sharePositionOrigin: box == null ? null : box.localToGlobal(Offset.zero) & box.size,
+      sharePositionOrigin: box == null
+          ? null
+          : box.localToGlobal(Offset.zero) & box.size,
     );
   }
 
@@ -91,13 +96,17 @@ class ErrorLogPage extends StatelessWidget {
                             Expanded(
                               child: Text(
                                 e.title,
-                                style: const TextStyle(fontWeight: FontWeight.w700),
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                ),
                               ),
                             ),
                             IconButton(
                               tooltip: '复制本条',
                               onPressed: () async {
-                                await Clipboard.setData(ClipboardData(text: e.copyText));
+                                await Clipboard.setData(
+                                  ClipboardData(text: e.copyText),
+                                );
                                 if (!context.mounted) return;
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   const SnackBar(

@@ -4,9 +4,10 @@ import '../../features/library/video_item.dart';
 import 'device_endpoints.dart';
 
 final _videoExt = RegExp(r'\.(mp4|mov|avi|ts|mkv)$', caseSensitive: false);
+final _folderStamp = RegExp(r'(\d{4})Y(\d{2})M(\d{2})D(\d{2})H');
+final _displayNameRe = RegExp(r'(?:^|_)(\d{8}_\d{6})(?:\D|$)');
 
 /// 解析安卓 `param.cgi?action=list&group=videodir|file&fmt=link` 的 JSON 列表
-/// （Gson `List<LoggerRemoteFolderResult>` / `List<LoggerRemoteFileResult>`）
 class CgiListParser {
   const CgiListParser();
 
@@ -29,17 +30,29 @@ class CgiListParser {
     return files;
   }
 
-  /// 安卓 `LoggerSDCarFileListAdapter.formatTime`：
-  /// 文件名按 `_` 切 3 段，第 2 段为 8 位日期 `YYYYMMDD`，
-  /// 第 3 段为 10 位，前 6 位为 `HHMMSS`（去扩展名前的末 4 位忽略）。
-  /// 解析失败返回 null。
-  DateTime? parseRecordedAt(String filename) {
-    final dot = filename.lastIndexOf('.');
-    final stem = dot > 0 ? filename.substring(0, dot) : filename;
+  /// `RUNOREC_20260320_110028.mp4` → `20260320_110028`
+  String displayName(String filename) {
+    final stem = _stem(filename);
     final parts = stem.split('_');
-    if (parts.length != 3) return null;
-    final date = parts[1];
-    final time = parts[2];
+    if (parts.length >= 3) {
+      final date = parts[parts.length - 2];
+      final time = parts[parts.length - 1];
+      if (date.length == 8 && time.length >= 6 && _isDigits(date)) {
+        return '${date}_${time.substring(0, 6)}';
+      }
+    }
+    final m = _displayNameRe.firstMatch(stem);
+    if (m != null) return m.group(1)!;
+    return stem;
+  }
+
+  /// 去扩展名后按 `_` 三段：前缀_YYYYMMDD_HHMMSS…
+  DateTime? parseRecordedAt(String filename) {
+    final stem = _stem(filename);
+    final parts = stem.split('_');
+    if (parts.length < 3) return null;
+    final date = parts[parts.length - 2];
+    final time = parts[parts.length - 1];
     if (date.length != 8 || time.length < 6) return null;
     try {
       return DateTime(
@@ -64,10 +77,9 @@ class CgiListParser {
     return VideoItem(
       id: url,
       name: filename,
-      // 解析不出时回退到目录名（多为 YYYYMMDD），再回退到当前时间
-      recordedAt: parseRecordedAt(filename) ??
-          _fromFolder(folder) ??
-          DateTime.now(),
+      displayName: displayName(filename),
+      recordedAt:
+          parseRecordedAt(filename) ?? _fromFolder(folder) ?? DateTime.now(),
       source: VideoSource.device,
       remoteUrl: url,
     );
@@ -76,6 +88,15 @@ class CgiListParser {
   bool isVideoName(String name) => _videoExt.hasMatch(name);
 
   DateTime? _fromFolder(String folder) {
+    final stamp = _folderStamp.firstMatch(folder);
+    if (stamp != null) {
+      return DateTime(
+        int.parse(stamp.group(1)!),
+        int.parse(stamp.group(2)!),
+        int.parse(stamp.group(3)!),
+        int.parse(stamp.group(4)!),
+      );
+    }
     final m = RegExp(r'(\d{4})-?(\d{2})-?(\d{2})').firstMatch(folder);
     if (m == null) return null;
     return DateTime(
@@ -83,6 +104,19 @@ class CgiListParser {
       int.parse(m.group(2)!),
       int.parse(m.group(3)!),
     );
+  }
+
+  String _stem(String filename) {
+    final dot = filename.lastIndexOf('.');
+    return dot > 0 ? filename.substring(0, dot) : filename;
+  }
+
+  bool _isDigits(String s) {
+    for (var i = 0; i < s.length; i++) {
+      final c = s.codeUnitAt(i);
+      if (c < 0x30 || c > 0x39) return false;
+    }
+    return true;
   }
 
   List<Map<String, dynamic>> _asObjectList(String body) {

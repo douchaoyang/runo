@@ -25,12 +25,9 @@ import UIKit
     hotspot.setMethodCallHandler { call, result in
       switch call.method {
       case "openWifiSettings":
-        if let url = URL(string: UIApplication.openSettingsURLString) {
-          UIApplication.shared.open(url, options: [:], completionHandler: nil)
-          result(true)
-        } else {
-          result(false)
-        }
+        // 跳系统「无线局域网」（非公开 URL；本项目仅 IPA，不做商店审核）。
+        // 部分 iOS 版本 canOpenURL 对 prefs 恒 false，故直接依次尝试 open。
+        Self.openSystemWifiSettings(result: result)
       default:
         result(FlutterMethodNotImplemented)
       }
@@ -76,6 +73,33 @@ import UIKit
         result(FlutterMethodNotImplemented)
       }
     }
+  }
+
+  /// 打开系统设置。
+  /// iOS 16+ 已封禁跳进「无线局域网」子页的 prefs 深链（open 常返回成功但只到设置首页）。
+  /// 公开 API 无法直达 Wi‑Fi 页，这里打开系统设置 App（根页），由用户点「无线局域网」。
+  private static func openSystemWifiSettings(result: @escaping FlutterResult) {
+    // 仍先尝试 Wi‑Fi 深链（旧系统偶发可用）；iOS 16.2 通常落到设置首页。
+    let candidates = [
+      "App-Prefs:root=WIFI",
+      "Prefs:root=WIFI",
+      "prefs:root=WIFI",
+      "App-Prefs:",
+    ]
+    func tryOpen(_ index: Int) {
+      guard index < candidates.count, let url = URL(string: candidates[index]) else {
+        result(false)
+        return
+      }
+      UIApplication.shared.open(url, options: [:]) { ok in
+        if ok {
+          result(true)
+        } else {
+          tryOpen(index + 1)
+        }
+      }
+    }
+    tryOpen(0)
   }
 
   /// 触发 iOS「本地网络」权限弹窗（Safari 能访问不代表 App 已授权）

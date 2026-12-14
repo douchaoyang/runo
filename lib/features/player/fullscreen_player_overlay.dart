@@ -3,17 +3,15 @@ import 'dart:io';
 import 'package:chewie/chewie.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:video_player/video_player.dart';
 
-import 'package:provider/provider.dart';
-
-import '../library/video_item.dart';
 import '../../core/error/field_error_log.dart';
 import '../../core/protocol/device_client.dart';
 import '../../core/storage/local_video_store.dart';
+import '../library/video_item.dart';
 
-/// 全屏弹层：系统 AVPlayer（video_player）+ 可拖进度 + 关闭/分享
 Future<void> showFullscreenPlayer(
   BuildContext context, {
   required VideoItem item,
@@ -47,7 +45,8 @@ class FullscreenPlayerOverlay extends StatefulWidget {
   final LocalVideoStore? localStore;
 
   @override
-  State<FullscreenPlayerOverlay> createState() => _FullscreenPlayerOverlayState();
+  State<FullscreenPlayerOverlay> createState() =>
+      _FullscreenPlayerOverlayState();
 }
 
 class _FullscreenPlayerOverlayState extends State<FullscreenPlayerOverlay> {
@@ -56,11 +55,11 @@ class _FullscreenPlayerOverlayState extends State<FullscreenPlayerOverlay> {
   String? _error;
   bool _preparingShare = false;
   String? _localSharePath;
+  bool _landscape = false;
 
   @override
   void initState() {
     super.initState();
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     _initPlayer();
   }
 
@@ -83,7 +82,7 @@ class _FullscreenPlayerOverlayState extends State<FullscreenPlayerOverlay> {
         videoPlayerController: controller,
         autoPlay: true,
         allowFullScreen: false,
-        allowMuting: true,
+        allowMuting: false,
         showControls: true,
         materialProgressColors: ChewieProgressColors(
           playedColor: Colors.white,
@@ -105,11 +104,11 @@ class _FullscreenPlayerOverlayState extends State<FullscreenPlayerOverlay> {
       if (!mounted) return;
       setState(() => _error = '播放失败：$e');
       await context.read<FieldErrorLog>().report(
-            title: '播放失败',
-            error: e,
-            stackTrace: st,
-            contextLabel: '全屏播放 · ${widget.item.name}',
-          );
+        title: '播放失败',
+        error: e,
+        stackTrace: st,
+        contextLabel: '全屏播放 · ${widget.item.label}',
+      );
     }
   }
 
@@ -134,7 +133,7 @@ class _FullscreenPlayerOverlayState extends State<FullscreenPlayerOverlay> {
       final box = context.findRenderObject() as RenderBox?;
       await Share.shareXFiles(
         [XFile(path)],
-        subject: widget.item.name,
+        subject: widget.item.label,
         sharePositionOrigin: box == null
             ? null
             : box.localToGlobal(Offset.zero) & box.size,
@@ -142,23 +141,53 @@ class _FullscreenPlayerOverlayState extends State<FullscreenPlayerOverlay> {
     } catch (e, st) {
       if (!mounted) return;
       await context.read<FieldErrorLog>().report(
-            title: '分享失败',
-            error: e,
-            stackTrace: st,
-            contextLabel: '全屏播放 · ${widget.item.name}',
-          );
+        title: '分享失败',
+        error: e,
+        stackTrace: st,
+        contextLabel: '全屏播放 · ${widget.item.label}',
+      );
     } finally {
       if (mounted) setState(() => _preparingShare = false);
     }
   }
 
+  Future<void> _toggleLandscape() async {
+    if (_landscape) {
+      await SystemChrome.setPreferredOrientations([
+        DeviceOrientation.portraitUp,
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      if (mounted) setState(() => _landscape = false);
+    } else {
+      await SystemChrome.setPreferredOrientations([
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      if (mounted) setState(() => _landscape = true);
+    }
+  }
+
   void _close() {
     _chewie?.pause();
+    SystemChrome.setPreferredOrientations([
+      DeviceOrientation.portraitUp,
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+    ]);
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     Navigator.of(context).pop();
   }
 
   @override
   void dispose() {
+    SystemChrome.setPreferredOrientations([
+      DeviceOrientation.portraitUp,
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+    ]);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     _chewie?.dispose();
     _video?.dispose();
@@ -167,66 +196,94 @@ class _FullscreenPlayerOverlayState extends State<FullscreenPlayerOverlay> {
 
   @override
   Widget build(BuildContext context) {
+    final player = _error != null
+        ? Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text(
+              _error!,
+              style: const TextStyle(color: Colors.white70),
+              textAlign: TextAlign.center,
+            ),
+          )
+        : _chewie == null
+        ? const CircularProgressIndicator(color: Colors.white)
+        : Chewie(controller: _chewie!);
+
     return Material(
       color: Colors.black,
       child: SafeArea(
-        child: Stack(
-          children: [
-            Center(
-              child: _error != null
-                  ? Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Text(
-                        _error!,
-                        style: const TextStyle(color: Colors.white70),
-                        textAlign: TextAlign.center,
-                      ),
-                    )
-                  : _chewie == null
-                      ? const CircularProgressIndicator(color: Colors.white)
-                      : Chewie(controller: _chewie!),
-            ),
-            Positioned(
-              top: 8,
-              left: 8,
-              right: 8,
-              child: Row(
-                children: [
-                  IconButton(
-                    tooltip: '关闭',
-                    onPressed: _close,
-                    icon: const Icon(Icons.close, color: Colors.white, size: 28),
-                  ),
-                  Expanded(
-                    child: Text(
-                      widget.item.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: Colors.white70),
-                    ),
-                  ),
-                  if (_preparingShare)
-                    const Padding(
-                      padding: EdgeInsets.all(12),
-                      child: SizedBox(
-                        width: 22,
-                        height: 22,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
+        child: Center(
+          child: AspectRatio(
+            aspectRatio: _landscape
+                ? MediaQuery.sizeOf(context).aspectRatio
+                : 16 / 9,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                ColoredBox(
+                  color: Colors.black,
+                  child: Center(child: player),
+                ),
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: Container(
+                    color: Colors.black45,
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: Row(
+                      children: [
+                        IconButton(
+                          tooltip: '关闭',
+                          onPressed: _close,
+                          icon: const Icon(Icons.close, color: Colors.white),
                         ),
-                      ),
-                    )
-                  else
-                    IconButton(
-                      tooltip: '分享',
-                      onPressed: _share,
-                      icon: const Icon(Icons.ios_share, color: Colors.white, size: 26),
+                        Expanded(
+                          child: Text(
+                            widget.item.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: Colors.white70),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: _landscape ? '退出全屏' : '全屏',
+                          onPressed: _toggleLandscape,
+                          icon: Icon(
+                            _landscape
+                                ? Icons.fullscreen_exit
+                                : Icons.fullscreen,
+                            color: Colors.white,
+                          ),
+                        ),
+                        if (_preparingShare)
+                          const Padding(
+                            padding: EdgeInsets.all(12),
+                            child: SizedBox(
+                              width: 22,
+                              height: 22,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            ),
+                          )
+                        else
+                          IconButton(
+                            tooltip: '分享',
+                            onPressed: _share,
+                            icon: const Icon(
+                              Icons.ios_share,
+                              color: Colors.white,
+                            ),
+                          ),
+                      ],
                     ),
-                ],
-              ),
+                  ),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );

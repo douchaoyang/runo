@@ -3,7 +3,6 @@ import 'package:provider/provider.dart';
 
 import '../../app_state.dart';
 import '../../core/error/field_error_log.dart';
-import '../../core/storage/wifi_credentials_store.dart';
 import '../../widgets/app_about_footer.dart';
 import 'error_log_page.dart';
 
@@ -15,110 +14,133 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  late final TextEditingController _ssid;
-  late final TextEditingController _password;
-  bool _obscure = true;
-  bool _saving = false;
+  bool _busy = false;
+  String? _deviceMsg;
 
-  @override
-  void initState() {
-    super.initState();
-    final creds = context.read<AppState>().credentials;
-    _ssid = TextEditingController(text: creds?.ssid ?? '');
-    _password = TextEditingController(text: creds?.password ?? '88888888');
-  }
-
-  @override
-  void dispose() {
-    _ssid.dispose();
-    _password.dispose();
-    super.dispose();
-  }
-
-  Future<void> _save() async {
-    final ssid = _ssid.text.trim();
-    final password = _password.text;
-    if (ssid.isEmpty || password.isEmpty) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('请填写 SSID 和密码')));
-      return;
+  Future<void> _runDeviceAction(
+    String label,
+    Future<String> Function() action, {
+    bool confirmDestructive = false,
+    String? confirmText,
+  }) async {
+    final app = context.read<AppState>();
+    if (!app.deviceOnline) {
+      final ok = await app.ensureConnected();
+      if (!mounted) return;
+      if (!ok) {
+        setState(() => _deviceMsg = '未连接行车记录仪，无法执行$label');
+        return;
+      }
     }
-    setState(() => _saving = true);
-    await context.read<AppState>().saveWifi(
-      WifiCredentials(ssid: ssid, password: password),
-    );
-    if (!mounted) return;
-    setState(() => _saving = false);
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('已保存 Wi‑Fi 信息')));
+    if (confirmDestructive) {
+      final go = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(label),
+          content: Text(confirmText ?? '确认执行？此操作不可恢复。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('确认'),
+            ),
+          ],
+        ),
+      );
+      if (go != true) return;
+    }
+    setState(() {
+      _busy = true;
+      _deviceMsg = '正在$label…';
+    });
+    try {
+      final body = await action();
+      if (!mounted) return;
+      setState(() => _deviceMsg = '$label完成\n${body.trim()}');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _deviceMsg = '$label失败：$e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final app = context.watch<AppState>();
+    final log = context.watch<FieldErrorLog>();
+
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
-        Text('记录仪 Wi‑Fi', style: Theme.of(context).textTheme.titleMedium),
+        Text('记录仪', style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 8),
         Text(
-          '首次连接请手动填写热点名称与密码，之后可在此修改。',
+          'SD 卡满请手动格式化。画面翻转仅影响本机预览。',
           style: Theme.of(context).textTheme.bodySmall,
-        ),
-        const SizedBox(height: 16),
-        TextField(
-          controller: _ssid,
-          decoration: const InputDecoration(
-            labelText: 'SSID（热点名称）',
-            border: OutlineInputBorder(),
-          ),
-          textInputAction: TextInputAction.next,
         ),
         const SizedBox(height: 12),
-        TextField(
-          controller: _password,
-          obscureText: _obscure,
-          decoration: InputDecoration(
-            labelText: '密码',
-            border: const OutlineInputBorder(),
-            suffixIcon: IconButton(
-              onPressed: () => setState(() => _obscure = !_obscure),
-              icon: Icon(_obscure ? Icons.visibility : Icons.visibility_off),
-            ),
-          ),
-          onSubmitted: (_) => _save(),
+        FilledButton.tonal(
+          onPressed: _busy
+              ? null
+              : () => _runDeviceAction(
+                  '格式化 SD 卡',
+                  () => app.device.formatSd(),
+                  confirmDestructive: true,
+                  confirmText: '将清空记录仪 SD 卡上的全部录像，且不可恢复。确认格式化？',
+                ),
+          child: const Text('格式化 SD 卡'),
         ),
-        const SizedBox(height: 20),
-        FilledButton(
-          onPressed: _saving ? null : _save,
-          child: _saving
-              ? const SizedBox(
-                  width: 22,
-                  height: 22,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Text('保存'),
+        const SizedBox(height: 8),
+        OutlinedButton(
+          onPressed: _busy
+              ? null
+              : () => _runDeviceAction(
+                  '同步设备时间',
+                  () => app.device.syncDeviceTime(),
+                ),
+          child: const Text('同步设备时间'),
         ),
-        const SizedBox(height: 32),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('实时画面翻转 180°'),
+          subtitle: const Text('仅本机显示'),
+          value: app.liveFlip180,
+          onChanged: app.setLiveFlip180,
+        ),
+        if (_busy) ...[
+          const SizedBox(height: 12),
+          const LinearProgressIndicator(),
+        ],
+        if (_deviceMsg != null) ...[
+          const SizedBox(height: 8),
+          SelectableText(_deviceMsg!),
+        ],
+        const SizedBox(height: 28),
         Text('真机问题记录', style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 8),
-        Text(
-          '出错时会置顶详细错误（可复制、需手动关闭），并写入本机历史，方便上车断网时事后整理。',
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
-        const SizedBox(height: 8),
-        ListTile(
+        SwitchListTile(
           contentPadding: EdgeInsets.zero,
-          leading: const Icon(Icons.bug_report_outlined),
-          title: Text('查看问题记录 (${context.watch<FieldErrorLog>().count})'),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: () {
-            Navigator.of(context).push(
-              MaterialPageRoute<void>(builder: (_) => const ErrorLogPage()),
-            );
-          },
+          title: const Text('记录真机问题'),
+          subtitle: const Text('开启后出错会写入历史并可置顶显示'),
+          value: log.enabled,
+          onChanged: (v) => log.setEnabled(v),
         ),
+        if (log.enabled)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.bug_report_outlined),
+            title: Text('查看问题记录 (${log.count})'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const ErrorLogPage()),
+              );
+            },
+          ),
         const SizedBox(height: 24),
         Text('关于', style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 8),

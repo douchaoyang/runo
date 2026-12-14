@@ -1,45 +1,29 @@
-import 'package:flutter/services.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'dart:io';
 
-import '../storage/wifi_credentials_store.dart';
+import 'package:flutter/services.dart';
 
 class HotspotConnectResult {
-  const HotspotConnectResult({
-    required this.ok,
-    this.alreadyAssociated = false,
-    this.message,
-    this.openedSettings = false,
-  });
+  const HotspotConnectResult({required this.ok, this.message});
 
   final bool ok;
-  final bool alreadyAssociated;
   final String? message;
-  final bool openedSettings;
 }
 
+/// iOS 个人团队无法用 Hotspot Helper；仅打开系统设置让用户手动连 Wi‑Fi。
 class HotspotConnector {
   static const _channel = MethodChannel('com.runo.driving/hotspot');
 
-  /// 个人 Apple 账号无法申请 Hotspot entitlement，因此不自动加网，
-  /// 仅打开系统设置并提示用户用已保存的 SSID/密码手动连接。
-  Future<HotspotConnectResult> connect(WifiCredentials credentials) async {
-    await openWifiSettings();
-    return HotspotConnectResult(
-      ok: true,
-      openedSettings: true,
-      message:
-          '请在系统设置中手动加入「${credentials.ssid}」，密码已保存在 App 内。连上后返回本 App 点「探测设备」。',
-    );
-  }
-
-  Future<void> openWifiSettings() async {
+  Future<HotspotConnectResult> openWifiSettings() async {
+    if (!Platform.isIOS) {
+      return const HotspotConnectResult(ok: false, message: '仅支持 iOS');
+    }
     try {
-      await _channel.invokeMethod<dynamic>('openWifiSettings');
-    } catch (_) {
-      final uri = Uri.parse('app-settings:');
-      if (await canLaunchUrl(uri)) {
-        await launchUrl(uri);
-      }
+      final ok = await _channel.invokeMethod<bool>('openWifiSettings') ?? false;
+      return HotspotConnectResult(ok: ok, message: ok ? null : '无法打开系统设置');
+    } on PlatformException catch (e) {
+      return HotspotConnectResult(ok: false, message: e.message ?? e.code);
+    } catch (e) {
+      return HotspotConnectResult(ok: false, message: e.toString());
     }
   }
 }

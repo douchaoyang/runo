@@ -4,6 +4,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../features/library/video_item.dart';
+import '../protocol/cgi_list_parser.dart';
 import '../protocol/date_archive.dart';
 
 class LocalVideoStore {
@@ -41,11 +42,15 @@ class LocalVideoStore {
     final items = <VideoItem>[];
     for (final file in files) {
       final name = p.basename(file.path);
-      if (!RegExp(r'\.(mp4|mov|avi|ts|mkv)$', caseSensitive: false).hasMatch(name)) {
+      if (!RegExp(
+        r'\.(mp4|mov|avi|ts|mkv)$',
+        caseSensitive: false,
+      ).hasMatch(name)) {
         continue;
       }
       final stat = await file.stat();
-      final day = parseVideoDate(name, fallback: stat.modified) ?? stat.modified;
+      final day =
+          parseVideoDate(name, fallback: stat.modified) ?? stat.modified;
       final timeMatch = RegExp(r'_(\d{2})(\d{2})(\d{2})').firstMatch(name);
       final recordedAt = timeMatch != null
           ? DateTime(
@@ -61,6 +66,7 @@ class LocalVideoStore {
         VideoItem(
           id: file.path,
           name: name,
+          displayName: const CgiListParser().displayName(name),
           recordedAt: recordedAt,
           source: VideoSource.local,
           localPath: file.path,

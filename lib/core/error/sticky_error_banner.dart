@@ -39,10 +39,7 @@ class StickyErrorBannerHost extends StatelessWidget {
 }
 
 class _StickyErrorBanner extends StatelessWidget {
-  const _StickyErrorBanner({
-    required this.entry,
-    required this.onClose,
-  });
+  const _StickyErrorBanner({required this.entry, required this.onClose});
 
   final FieldErrorEntry entry;
   final VoidCallback onClose;
@@ -51,10 +48,7 @@ class _StickyErrorBanner extends StatelessWidget {
     await Clipboard.setData(ClipboardData(text: entry.copyText));
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('已复制到剪贴板'),
-        duration: Duration(seconds: 2),
-      ),
+      const SnackBar(content: Text('已复制到剪贴板'), duration: Duration(seconds: 2)),
     );
   }
 

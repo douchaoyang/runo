@@ -1,25 +1,21 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:media_kit/media_kit.dart';
 import 'package:provider/provider.dart';
 
 import 'app_state.dart';
 import 'core/error/field_error_log.dart';
 import 'core/error/sticky_error_banner.dart';
 import 'core/protocol/local_http.dart';
-import 'features/connect/wifi_setup_page.dart';
 import 'home_shell.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  MediaKit.ensureInitialized();
   await SystemChrome.setPreferredOrientations([
     DeviceOrientation.portraitUp,
     DeviceOrientation.landscapeLeft,
     DeviceOrientation.landscapeRight,
   ]);
 
-  // 尽早触发 iOS「本地网络」权限弹窗（与 Safari 权限相互独立）
   await LocalHttp.prepareLocalNetworkPermission();
 
   final errorLog = FieldErrorLog();
@@ -77,12 +73,7 @@ class _RootGate extends StatelessWidget {
   Widget build(BuildContext context) {
     final app = context.watch<AppState>();
     if (!app.bootstrapped) {
-      return const Scaffold(
-        body: Center(child: CircularProgressIndicator()),
-      );
-    }
-    if (app.credentials == null) {
-      return WifiSetupPage(onDone: () {});
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
     return const HomeShell();
   }
