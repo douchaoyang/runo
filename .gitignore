@@ -28,5 +28,3 @@ ios/ServiceDefinitions.json
 # Misc
 .DS_Store
 *.log
-docs/captured/*
-!docs/captured/.gitkeep

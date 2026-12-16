@@ -63,13 +63,6 @@ void main() {
       ),
       'http://192.168.100.1/link/mnt/sd/video/pipe0/2026Y03M20D11H/RUNOREC_20260320_114202.mp4',
     );
-    expect(
-      DeviceEndpoints.rtspLive(host),
-      'rtsp://192.168.100.1:554/cam1/h264',
-    );
-    expect(
-      DeviceEndpoints.rtspLive(host, secondary: true),
-      'rtsp://192.168.100.1:554/cam1/h264-1',
-    );
+    expect(DeviceEndpoints.rtspUrl, 'rtsp://192.168.100.1:554/cam1/h264');
   });
 }

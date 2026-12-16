@@ -1,27 +1,28 @@
 PODS:
   - Flutter (1.0.0)
-  - media_kit_libs_ios_video (1.0.4):
+  - MobileVLCKit (3.7.4)
+  - vlc_player (2.1.2):
     - Flutter
-  - media_kit_video (0.0.1):
-    - Flutter
+    - MobileVLCKit (= 3.7.4)
 
 DEPENDENCIES:
   - Flutter (from `Flutter`)
-  - media_kit_libs_ios_video (from `.symlinks/plugins/media_kit_libs_ios_video/ios`)
-  - media_kit_video (from `.symlinks/plugins/media_kit_video/ios`)
+  - vlc_player (from `.symlinks/plugins/vlc_player/ios`)
+
+SPEC REPOS:
+  trunk:
+    - MobileVLCKit
 
 EXTERNAL SOURCES:
   Flutter:
     :path: Flutter
-  media_kit_libs_ios_video:
-    :path: ".symlinks/plugins/media_kit_libs_ios_video/ios"
-  media_kit_video:
-    :path: ".symlinks/plugins/media_kit_video/ios"
+  vlc_player:
+    :path: ".symlinks/plugins/vlc_player/ios"
 
 SPEC CHECKSUMS:
   Flutter: cabc95a1d2626b1b06e7179b784ebcf0c0cde467
-  media_kit_libs_ios_video: a5fe24bc7875ccd6378a0978c13185e1344651c1
-  media_kit_video: 5da63f157170e5bf303bf85453b7ef6971218a2e
+  MobileVLCKit: 28e57142eba37369546827202ea48d3e052b4556
+  vlc_player: 2b1537ce7aa6dc9584f3c7348994e0d7dc47c564
 
 PODFILE CHECKSUM: ce2a4dd764e1c7aeed6a7cdc5e61d092b6dc6d32
 

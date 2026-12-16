@@ -1,17 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:media_kit/media_kit.dart';
 import 'package:provider/provider.dart';
 
 import 'app_state.dart';
-import 'core/error/field_error_log.dart';
-import 'core/error/sticky_error_banner.dart';
 import 'core/protocol/local_http.dart';
 import 'home_shell.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  MediaKit.ensureInitialized();
   await SystemChrome.setPreferredOrientations([
     DeviceOrientation.portraitUp,
     DeviceOrientation.landscapeLeft,
@@ -20,25 +16,13 @@ Future<void> main() async {
 
   await LocalHttp.prepareLocalNetworkPermission();
 
-  final errorLog = FieldErrorLog();
-  await errorLog.load();
-
   FlutterError.onError = (details) {
     FlutterError.presentError(details);
-    errorLog.report(
-      title: 'Flutter 框架错误',
-      error: details.exceptionAsString(),
-      contextLabel: details.context?.toString(),
-      stackTrace: details.stack,
-    );
   };
 
   runApp(
-    MultiProvider(
-      providers: [
-        ChangeNotifierProvider.value(value: errorLog),
-        ChangeNotifierProvider(create: (_) => AppState()..bootstrap()),
-      ],
+    ChangeNotifierProvider(
+      create: (_) => AppState()..bootstrap(),
       child: const RunoApp(),
     ),
   );
@@ -59,10 +43,17 @@ class RunoApp extends StatelessWidget {
         ),
         useMaterial3: true,
         appBarTheme: const AppBarTheme(centerTitle: true),
+        pageTransitionsTheme: const PageTransitionsTheme(
+          builders: {
+            TargetPlatform.iOS: _FadeSlidePageTransitionsBuilder(),
+            TargetPlatform.macOS: _FadeSlidePageTransitionsBuilder(),
+            TargetPlatform.android: _FadeSlidePageTransitionsBuilder(),
+            TargetPlatform.linux: _FadeSlidePageTransitionsBuilder(),
+            TargetPlatform.windows: _FadeSlidePageTransitionsBuilder(),
+            TargetPlatform.fuchsia: _FadeSlidePageTransitionsBuilder(),
+          },
+        ),
       ),
-      builder: (context, child) {
-        return StickyErrorBannerHost(child: child ?? const SizedBox.shrink());
-      },
       home: const _RootGate(),
     );
   }
@@ -78,5 +69,35 @@ class _RootGate extends StatelessWidget {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
     return const HomeShell();
+  }
+}
+
+/// 淡入 + 轻微上滑，用于 MaterialPageRoute / 设置子页等。
+class _FadeSlidePageTransitionsBuilder extends PageTransitionsBuilder {
+  const _FadeSlidePageTransitionsBuilder();
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    final curved = CurvedAnimation(
+      parent: animation,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
+    return FadeTransition(
+      opacity: curved,
+      child: SlideTransition(
+        position: Tween<Offset>(
+          begin: const Offset(0, 0.04),
+          end: Offset.zero,
+        ).animate(curved),
+        child: child,
+      ),
+    );
   }
 }

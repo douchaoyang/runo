@@ -30,7 +30,7 @@ class DeviceOfflineException implements Exception {
   final String detail;
 
   @override
-  String toString() => '无法访问记录仪 $host。请确认已连上记录仪 Wi‑Fi 后再试。\n$detail';
+  String toString() => '无法访问 $host，请确认已连接设备。\n$detail';
 }
 
 class DeviceClient {
@@ -154,9 +154,12 @@ class DeviceClient {
     }
 
     final videos = <VideoItem>[];
-    for (final folder in folders) {
+    for (var folderIndex = 0; folderIndex < folders.length; folderIndex++) {
+      final folder = folders[folderIndex];
       onStatus?.call('读取目录 $folder …');
-      final files = await _fetchFiles(host, folder, onStatus: onStatus);
+      var files = await _fetchFiles(host, folder, onStatus: onStatus);
+      // 对齐安卓 SK：folderIndex==0 且非空时 listFiles.remove(0)
+      files = dropFirstFileInNewestFolder(files, folderIndex: folderIndex);
       for (final f in files) {
         final name = f.filename;
         if (!_parser.isVideoName(name)) continue;
@@ -166,22 +169,18 @@ class DeviceClient {
         );
       }
     }
-    final visible = excludeNewestRecording(videos);
-    onStatus?.call('共 ${visible.length} 个视频'
-        '${visible.length < videos.length ? '（已隐藏正在录制）' : ''}');
-    return visible;
+    onStatus?.call('共 ${videos.length} 个视频');
+    return videos;
   }
 
-  /// 正在写入的最新一段通常无法完整播放；设备列表去掉 recordedAt 最新一条。
-  /// 仅 1 条时也视为录制中，整表隐藏（避免点开播不了）。
-  static List<VideoItem> excludeNewestRecording(List<VideoItem> videos) {
-    if (videos.isEmpty) return const [];
-    if (videos.length == 1) return const [];
-    VideoItem newest = videos.first;
-    for (final v in videos.skip(1)) {
-      if (v.recordedAt.isAfter(newest.recordedAt)) newest = v;
-    }
-    return videos.where((v) => v.id != newest.id).toList(growable: false);
+  /// 安卓 `LoggerSDCardFilesActivity` SK：最新目录（folderIndex==0）去掉列表第 0 条（多为正在录制）。
+  /// 空列表不动；仅 1 条时去掉后该目录为空。
+  static List<T> dropFirstFileInNewestFolder<T>(
+    List<T> files, {
+    required int folderIndex,
+  }) {
+    if (folderIndex != 0 || files.isEmpty) return files;
+    return files.sublist(1);
   }
 
   Future<List<String>> _fetchFolders(
@@ -209,25 +208,6 @@ class DeviceClient {
       return const [];
     }
     return _parser.parseFiles(res.body);
-  }
-
-  Future<String> formatSd() async {
-    final hosts = <String>{
-      activeHost ?? DeviceEndpoints.primaryHost,
-      DeviceEndpoints.primaryHost,
-      DeviceEndpoints.settingsHost,
-    }.toList();
-    final errors = <String>[];
-    for (final host in hosts) {
-      final url = DeviceEndpoints.formatSd(host);
-      final res = await LocalHttp.get(url, timeoutMs: 30000);
-      try {
-        return _requireCgiSuccess(res, action: 'format', url: url);
-      } catch (e) {
-        errors.add('$host → $e');
-      }
-    }
-    throw StateError(errors.join('\n'));
   }
 
   Future<String> syncDeviceTime([DateTime? now]) async {
@@ -264,7 +244,8 @@ class DeviceClient {
         lower.contains('should is')) {
       throw StateError(body.isEmpty ? '设备返回失败（$action）\n$url' : body);
     }
-    if (body.contains('"code"') && !RegExp(r'"code"\s*:\s*"?200"?').hasMatch(body)) {
+    if (body.contains('"code"') &&
+        !RegExp(r'"code"\s*:\s*"?200"?').hasMatch(body)) {
       throw StateError(body);
     }
     return body.isEmpty ? 'ok' : body;
@@ -320,9 +301,7 @@ class DeviceClient {
         await Future<void>.delayed(Duration(seconds: 2 * attempt));
       }
     }
-    throw StateError(
-      '下载失败（已重试 $maxAttempts 次）url=$url\n$lastError',
-    );
+    throw StateError('下载失败（已重试 $maxAttempts 次）url=$url\n$lastError');
   }
 
   Future<void> _downloadOnce({
@@ -443,6 +422,3 @@ class DeviceClient {
     }
   }
 }
-
-
-

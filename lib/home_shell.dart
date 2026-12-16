@@ -5,8 +5,8 @@ import 'package:provider/provider.dart';
 import 'app_state.dart';
 import 'features/connect/connect_page.dart';
 import 'features/library/video_library_view.dart';
-import 'features/live/live_preview_page.dart';
 import 'features/settings/settings_page.dart';
+import 'widgets/bar_color.dart';
 
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key});
@@ -16,6 +16,8 @@ class HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<HomeShell> {
+  static const _tabSlide = Duration(milliseconds: 280);
+
   int _index = 0;
   final _deviceLibraryKey = GlobalKey<VideoLibraryViewState>();
   final _localLibraryKey = GlobalKey<VideoLibraryViewState>();
@@ -23,9 +25,16 @@ class _HomeShellState extends State<HomeShell> {
   /// 弹窗展示中忽略重复点击，避免叠多个提示
   bool _dialogShowing = false;
 
+  late final List<Widget> _tabs = [
+    const ConnectPage(),
+    VideoLibraryView(key: _deviceLibraryKey, kind: LibraryKind.device),
+    VideoLibraryView(key: _localLibraryKey, kind: LibraryKind.local),
+    const SettingsPage(),
+  ];
+
   Future<void> _onTabSelected(int i) async {
-    // 实时 / 设备：先确认已连接（Debug 跳过，方便自测 RTSP）
-    if (!kDebugMode && (i == 1 || i == 2)) {
+    // 设备库：先确认已连接（Debug 跳过）。
+    if (!kDebugMode && i == 1) {
       final app = context.read<AppState>();
       if (!app.deviceOnline) {
         if (_dialogShowing || app.connecting) return;
@@ -40,9 +49,7 @@ class _HomeShellState extends State<HomeShell> {
               barrierDismissible: true,
               builder: (ctx) => AlertDialog(
                 title: const Text('未连接行车记录仪'),
-                content: const Text(
-                  '请先到「连接」页连接记录仪，或打开系统设置加入记录仪 Wi‑Fi。',
-                ),
+                content: const Text('请先到「连接」页连接记录仪，或打开系统设置加入记录仪 Wi‑Fi。'),
                 actions: [
                   TextButton(
                     onPressed: () => Navigator.pop(ctx, 'wifi'),
@@ -69,9 +76,9 @@ class _HomeShellState extends State<HomeShell> {
     }
 
     setState(() => _index = i);
-    if (i == 2) {
+    if (i == 1) {
       _deviceLibraryKey.currentState?.refresh();
-    } else if (i == 3) {
+    } else if (i == 2) {
       _localLibraryKey.currentState?.refresh();
     }
   }
@@ -79,35 +86,49 @@ class _HomeShellState extends State<HomeShell> {
   @override
   Widget build(BuildContext context) {
     final connecting = context.watch<AppState>().connecting;
+    final theme = Theme.of(context);
+    final barColor = barBackgroundColor(context);
 
     return Stack(
       children: [
         Scaffold(
-          body: SafeArea(
-            bottom: false,
-            child: IndexedStack(
-              index: _index,
-              children: [
-                const ConnectPage(),
-                const LivePreviewPage(),
-                VideoLibraryView(
-                  key: _deviceLibraryKey,
-                  kind: LibraryKind.device,
+          body: ColoredBox(
+            color: barColor,
+            child: SafeArea(
+              bottom: false,
+              child: ColoredBox(
+                color: theme.scaffoldBackgroundColor,
+                // 各 Tab 叠放并按与当前页的距离水平平移，切换时左右滑动；
+                // 所有 Tab 常驻，状态保留（等同 IndexedStack）。
+                child: ClipRect(
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      for (var i = 0; i < _tabs.length; i++)
+                        IgnorePointer(
+                          ignoring: i != _index,
+                          child: AnimatedSlide(
+                            offset: Offset((i - _index).toDouble(), 0),
+                            duration: _tabSlide,
+                            curve: Curves.easeOutCubic,
+                            child: TickerMode(
+                              enabled: i == _index,
+                              child: _tabs[i],
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
-                VideoLibraryView(
-                  key: _localLibraryKey,
-                  kind: LibraryKind.local,
-                ),
-                const SettingsPage(),
-              ],
+              ),
             ),
           ),
           bottomNavigationBar: NavigationBar(
+            backgroundColor: barColor,
             selectedIndex: _index,
             onDestinationSelected: connecting ? (_) {} : _onTabSelected,
             destinations: const [
               NavigationDestination(icon: Icon(Icons.wifi), label: '连接'),
-              NavigationDestination(icon: Icon(Icons.live_tv), label: '实时'),
               NavigationDestination(icon: Icon(Icons.sd_card), label: '设备'),
               NavigationDestination(icon: Icon(Icons.folder), label: '本地'),
               NavigationDestination(icon: Icon(Icons.settings), label: '设置'),

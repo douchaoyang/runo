@@ -1,10 +1,8 @@
-/// 鲁诺行车记录仪 SK 协议地址（真机已确认，见 docs/apk_real_urls.md）
+/// 鲁诺行车记录仪协议地址（见 docs/apk_real_urls.md）
 ///
-/// 网关固定 192.168.100.1；业务入口均为 `/cgi-bin/param.cgi?`，无认证。
+/// SK 列表/校时：`192.168.100.1` 的 cgi-bin。
 class DeviceEndpoints {
   static const primaryHost = '192.168.100.1';
-  /// 安卓设置页格式化用的备用主机（列表/直播仍用 [primaryHost]）
-  static const settingsHost = '192.168.63.9';
   static const rtspPort = 554;
 
   /// 首页提示用（用户自行到系统设置连接）
@@ -14,9 +12,6 @@ class DeviceEndpoints {
   static String httpBase(String host) => 'http://$host';
 
   static String root(String host) => '${httpBase(host)}/';
-
-  static String getOnline(String host) =>
-      '${httpBase(host)}/server.command?command=get_online';
 
   static String cgiBinParam(String host) =>
       '${httpBase(host)}/cgi-bin/param.cgi?';
@@ -39,15 +34,8 @@ class DeviceEndpoints {
     return '${httpBase(host)}/link/$f/$filename';
   }
 
-  /// 实时预览固定主码流（不再随 host / 辅码流变化）
-  static const liveRtspUrl = 'rtsp://$primaryHost:$rtspPort/cam1/h264';
-
-  /// 真机 VLC 无账号可播（列表/调试仍可按 host 拼）
-  static String rtspLive(String host, {bool secondary = false}) {
-    return 'rtsp://$host:$rtspPort/cam1/h264${secondary ? '-1' : ''}';
-  }
-
-  static String formatSd(String host) => '${cgiBinParam(host)}action=format';
+  /// 主码流 RTSP 地址（仅供复制到 VLC 等外部播放器，App 内不做实时预览）
+  static const rtspUrl = 'rtsp://$primaryHost:$rtspPort/cam1/h264';
 
   static String writeDate(
     String host, {

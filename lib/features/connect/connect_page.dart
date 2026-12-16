@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../app_state.dart';
 import '../../core/protocol/device_endpoints.dart';
+import '../../widgets/toast.dart';
 
 class ConnectPage extends StatelessWidget {
   const ConnectPage({super.key});
@@ -18,7 +20,10 @@ class ConnectPage extends StatelessWidget {
       children: [
         Text('连接记录仪', style: theme.textTheme.titleLarge),
         const SizedBox(height: 8),
-        Text('请先连接「行车记录仪」。', style: theme.textTheme.bodyMedium),
+        Text(
+          '请先连接「行车记录仪」设备 Wi-Fi。\n实时预览请复制实时地址到 VLC 播放。',
+          style: theme.textTheme.bodyMedium,
+        ),
         const SizedBox(height: 20),
         Container(
           width: double.infinity,
@@ -44,13 +49,24 @@ class ConnectPage extends StatelessWidget {
         FilledButton.icon(
           onPressed: busy ? null : () => app.connectDashcam(),
           icon: const Icon(Icons.link),
-          label: const Text('连接行车记录仪'),
+          label: const Text('连接设备网关'),
         ),
         const SizedBox(height: 10),
         OutlinedButton.icon(
           onPressed: busy ? null : () => app.openWifiSettings(),
           icon: const Icon(Icons.wifi),
           label: const Text('打开系统设置'),
+        ),
+        const SizedBox(height: 10),
+        OutlinedButton.icon(
+          onPressed: () async {
+            await Clipboard.setData(
+              const ClipboardData(text: DeviceEndpoints.rtspUrl),
+            );
+            if (context.mounted) showToast(context, '已复制 RTSP 地址');
+          },
+          icon: const Icon(Icons.copy),
+          label: const Text('复制实时地址'),
         ),
         const SizedBox(height: 28),
         Row(

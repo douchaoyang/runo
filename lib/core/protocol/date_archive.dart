@@ -1,4 +1,3 @@
-import 'package:collection/collection.dart';
 import 'package:intl/intl.dart';
 
 import '../../features/library/video_item.dart';
@@ -30,45 +29,21 @@ DateTime? parseVideoDate(String name, {DateTime? fallback}) {
   return null;
 }
 
-String formatArchiveDay(DateTime day) => DateFormat('yyyy-MM-dd').format(day);
+/// 列表行副标题：完整录制时间
+String formatRecordedAt(DateTime t) =>
+    DateFormat('yyyy-MM-dd HH:mm:ss').format(t);
 
-/// 按日期归档，组间与组内均为新 → 旧
-List<VideoDayGroup> archiveByDateNewestFirst(Iterable<VideoItem> items) {
-  final map = <DateTime, List<VideoItem>>{};
-  for (final item in items) {
-    final day = DateTime(
-      item.recordedAt.year,
-      item.recordedAt.month,
-      item.recordedAt.day,
-    );
-    map.putIfAbsent(day, () => []).add(item);
-  }
-  final days = map.keys.toList()..sort((a, b) => b.compareTo(a));
-  return [
-    for (final day in days)
-      VideoDayGroup(
-        day: day,
-        items: map[day]!..sort((a, b) => b.recordedAt.compareTo(a.recordedAt)),
-      ),
-  ];
-}
+/// 同步设备时间成功提示用，如 `2026,09,10-15:38:11`
+String formatSyncTime(DateTime t) =>
+    DateFormat('yyyy,MM,dd-HH:mm:ss').format(t);
 
-class VideoDayGroup {
-  VideoDayGroup({required this.day, required this.items});
-
-  final DateTime day;
-  final List<VideoItem> items;
-
-  String get title => formatArchiveDay(day);
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is VideoDayGroup &&
-          day == other.day &&
-          const ListEquality<VideoItem>().equals(items, other.items);
-
-  @override
-  int get hashCode =>
-      Object.hash(day, const ListEquality<VideoItem>().hash(items));
+/// 平铺列表：录制时间从新到旧；同一时间按文件名降序兜底
+List<VideoItem> sortNewestFirst(Iterable<VideoItem> items) {
+  final list = items.toList();
+  list.sort((a, b) {
+    final byTime = b.recordedAt.compareTo(a.recordedAt);
+    if (byTime != 0) return byTime;
+    return b.name.compareTo(a.name);
+  });
+  return list;
 }

@@ -30,11 +30,6 @@ class VideoItem {
 
   bool get isLocal => localPath != null && localPath!.isNotEmpty;
 
-  String? get playableUri {
-    if (isLocal) return localPath;
-    return remoteUrl;
-  }
-
   VideoItem copyWith({
     String? id,
     String? name,

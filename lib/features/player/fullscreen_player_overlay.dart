@@ -1,16 +1,15 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:media_kit/media_kit.dart';
-import 'package:media_kit_video/media_kit_video.dart';
-import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:vlc_player/vlc_player.dart';
 
-import '../../core/error/field_error_log.dart';
 import '../../core/protocol/device_client.dart';
 import '../../core/storage/local_video_store.dart';
+import '../../widgets/toast.dart';
 import '../library/video_item.dart';
 
 /// 关闭时返回 `true` 表示本地文件有变化（下载 / 删除），列表应刷新标记。
@@ -20,17 +19,27 @@ Future<bool?> showFullscreenPlayer(
   DeviceClient? deviceClient,
   LocalVideoStore? localStore,
 }) {
-  return showGeneralDialog<bool>(
-    context: context,
-    barrierDismissible: false,
-    barrierColor: Colors.black,
-    pageBuilder: (context, anim, secondary) {
-      return FullscreenPlayerOverlay(
-        item: item,
-        deviceClient: deviceClient,
-        localStore: localStore,
-      );
-    },
+  return Navigator.of(context, rootNavigator: true).push<bool>(
+    PageRouteBuilder<bool>(
+      opaque: true,
+      fullscreenDialog: true,
+      transitionDuration: const Duration(milliseconds: 220),
+      reverseTransitionDuration: const Duration(milliseconds: 180),
+      pageBuilder: (context, animation, secondaryAnimation) {
+        return FullscreenPlayerOverlay(
+          key: ValueKey(
+            'player-${item.name}-${identityHashCode(item)}-'
+            '${DateTime.now().microsecondsSinceEpoch}',
+          ),
+          item: item,
+          deviceClient: deviceClient,
+          localStore: localStore,
+        );
+      },
+      transitionsBuilder: (context, animation, secondaryAnimation, child) {
+        return FadeTransition(opacity: animation, child: child);
+      },
+    ),
   );
 }
 
@@ -53,23 +62,38 @@ class FullscreenPlayerOverlay extends StatefulWidget {
 
 enum _TransferKind { download, share }
 
-class _FullscreenPlayerOverlayState extends State<FullscreenPlayerOverlay> {
-  static const _actionBarHeight = 44.0;
+class _FullscreenPlayerOverlayState extends State<FullscreenPlayerOverlay>
+    with WidgetsBindingObserver {
+  static const _actionBarHeight = 48.0;
+  static const _seekEndMarginMs = 500;
+  static const _chromeHideDelay = Duration(seconds: 5);
+  static const _playIconHideDelay = Duration(seconds: 1);
+  static const _chromeBg = Color(0x80152238);
+  static const _barButtonBg = Color(0x66808080);
+  static const _closeWaitLimit = Duration(seconds: 2);
 
-  Player? _player;
-  VideoController? _video;
-  final _subs = <StreamSubscription<dynamic>>[];
+  VlcPlayerController? _controller;
+  Timer? _chromeTicker;
+  DateTime? _chromeHideAt;
+  DateTime? _playIconHideAt;
+  bool _closing = false;
+  bool _seeking = false;
+  int? _pendingSeekMs;
   String? _error;
   bool _sharing = false;
   bool _landscape = false;
   bool _controlsVisible = true;
+  bool _playIconVisible = false;
   bool _hasFrame = false;
+  bool _reportedValueError = false;
+  bool _wantsPlaying = true;
+  double? _scrubPreviewSeconds;
+  double _scrubOriginSeconds = 0;
+  double _scrubStartDx = 0;
 
-  /// 已保存在 App 目录的永久本地文件（下载后 / 本地库）
   String? _localPath;
   bool _localChanged = false;
 
-  // 传输（下载 / 为分享而拉取）
   _TransferKind? _transferKind;
   int _recv = 0;
   int _total = -1;
@@ -82,11 +106,35 @@ class _FullscreenPlayerOverlayState extends State<FullscreenPlayerOverlay> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _armChromeHide();
+    _chromeTicker = Timer.periodic(
+      const Duration(milliseconds: 200),
+      _onChromeTick,
+    );
     unawaited(_prepareAndPlay());
   }
 
-  /// 只按文件名在当前 App 容器的 Documents/videos 下解析。
-  /// 不信任列表里传来的绝对路径：iOS 容器 UUID 可能随安装变化。
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_closing) return;
+    final c = _controller;
+    if (c == null || !c.isAttached) return;
+    if (state == AppLifecycleState.resumed &&
+        _wantsPlaying &&
+        !c.value.isPlaying) {
+      unawaited(_playQuietly(c));
+    }
+  }
+
+  Future<void> _playQuietly(VlcPlayerController controller) async {
+    if (!mounted || _closing || _controller != controller) return;
+    if (!_wantsPlaying) return;
+    try {
+      await controller.play();
+    } catch (_) {}
+  }
+
   Future<String?> _resolveLocalPath() async {
     final store = widget.localStore;
     if (store == null) return null;
@@ -97,104 +145,249 @@ class _FullscreenPlayerOverlayState extends State<FullscreenPlayerOverlay> {
   Future<void> _prepareAndPlay() async {
     _localPath = await _resolveLocalPath();
     if (!mounted) return;
-    await _initPlayer();
+    _initPlayer();
   }
 
-  /// 本地用绝对路径；远程用 http(s) URL。
-  String? _mediaSource() {
+  Uri? _mediaUri() {
     final local = _localPath;
     if (local != null && File(local).existsSync()) {
-      return local;
+      return Uri.file(local);
     }
     final remote = widget.item.remoteUrl;
     if (remote != null && remote.startsWith('http')) {
-      return remote;
+      return Uri.tryParse(remote);
     }
     return null;
   }
 
-  Future<void> _initPlayer() async {
-    final source = _mediaSource();
-    if (source == null) {
+  void _onControllerChanged() {
+    final c = _controller;
+    if (c == null || !mounted) return;
+    final v = c.value;
+    if (v.state == VlcPlaybackState.ended) {
+      // 循环播放：播完回到开头继续
+      if (_wantsPlaying) {
+        unawaited(_replay(c));
+      }
+    }
+    if (!_hasFrame && (v.isPlaying || v.videoSize != null)) {
+      setState(() => _hasFrame = true);
+    } else {
+      setState(() {});
+    }
+    if (v.hasError && !_reportedValueError) {
+      _reportedValueError = true;
+      final msg = v.errorDescription ?? 'unknown';
+      setState(() => _error = msg);
+    }
+  }
+
+  Future<void> _replay(VlcPlayerController c) async {
+    try {
+      await c.seekTo(Duration.zero);
+      await c.play();
+    } catch (_) {}
+  }
+
+  void _initPlayer() {
+    final uri = _mediaUri();
+    if (uri == null) {
       setState(() => _error = '无法播放：缺少本地文件或 HTTP 地址');
       return;
     }
-    try {
-      final player = Player();
-      final video = VideoController(player);
-      _subs.add(
-        player.stream.error.listen((e) async {
-          if (!mounted) return;
-          setState(() => _error = e);
-          await context.read<FieldErrorLog>().report(
-            title: '播放错误',
-            error: 'source=$source\n$e',
-            contextLabel: '全屏播放 · ${widget.item.label}',
-            showBanner: false,
-          );
-        }),
-      );
-      _subs.add(
-        player.stream.width.listen((w) {
-          if (!mounted) return;
-          if ((w ?? 0) > 0 && !_hasFrame) {
-            setState(() => _hasFrame = true);
-          }
-        }),
-      );
-      _subs.add(
-        player.stream.playing.listen((playing) {
-          if (!mounted) return;
-          if (playing && !_hasFrame) {
-            setState(() => _hasFrame = true);
-          } else {
-            setState(() {});
-          }
-        }),
-      );
-      // 本地绝对路径；勿强行 file://，iOS 上对残缺/尾 moov 更稳
-      await player.open(Media(source), play: true);
-      if (!mounted) {
-        await player.dispose();
-        return;
-      }
+    // 控制器在 VlcPlayer 挂载后才附着原生播放器，autoPlay 会在附着后自动开始。
+    final controller = VlcPlayerController(
+      mediaSource: VlcMediaSource(uri: uri),
+      autoPlay: true,
+    )..addListener(_onControllerChanged);
+    setState(() {
+      _controller = controller;
+      _reportedValueError = false;
+      _wantsPlaying = true;
+    });
+  }
+
+  bool _isShowingPlaying(VlcPlayerValue value) {
+    if (value.isPlaying) return true;
+    if (value.isBuffering) return _wantsPlaying;
+    return false;
+  }
+
+  void _onChromeTick(Timer timer) {
+    if (!mounted || _closing) return;
+    var changed = false;
+    final hideAt = _chromeHideAt;
+    if (_controlsVisible &&
+        hideAt != null &&
+        _scrubPreviewSeconds == null &&
+        !_transferring &&
+        !DateTime.now().isBefore(hideAt)) {
+      _controlsVisible = false;
+      _chromeHideAt = null;
+      changed = true;
+    }
+    final playHideAt = _playIconHideAt;
+    if (_playIconVisible &&
+        playHideAt != null &&
+        !DateTime.now().isBefore(playHideAt)) {
+      _playIconVisible = false;
+      _playIconHideAt = null;
+      changed = true;
+    }
+    if (changed) setState(() {});
+  }
+
+  void _armChromeHide() {
+    _chromeHideAt = DateTime.now().add(_chromeHideDelay);
+  }
+
+  void _holdChrome() {
+    _chromeHideAt = null;
+  }
+
+  void _showChrome({bool refreshOnly = false}) {
+    setState(() {
+      if (!refreshOnly) _controlsVisible = true;
+      _armChromeHide();
+    });
+  }
+
+  void _showPlayIconBriefly() {
+    _playIconVisible = true;
+    _playIconHideAt = DateTime.now().add(_playIconHideDelay);
+  }
+
+  void _hidePlayIcon() {
+    _playIconVisible = false;
+    _playIconHideAt = null;
+  }
+
+  Future<void> _onVideoTap(VlcPlayerValue value) async {
+    if (_closing || _scrubPreviewSeconds != null) return;
+    if (!_controlsVisible) {
+      _showChrome();
+      return;
+    }
+    _showChrome(refreshOnly: true);
+    await _togglePlayPause(value);
+  }
+
+  Future<void> _togglePlayPause(VlcPlayerValue value) async {
+    final c = _controller;
+    if (_closing || c == null || !c.isAttached) return;
+    if (_scrubPreviewSeconds != null) return;
+    final wasPlaying = _isShowingPlaying(value);
+    setState(() {
+      _wantsPlaying = !wasPlaying;
+      _controlsVisible = true;
+      _showPlayIconBriefly();
+    });
+    _armChromeHide();
+    final succeeded = await _runPlayerCommand(wasPlaying ? c.pause : c.play);
+    if (!succeeded && mounted) {
       setState(() {
-        _player = player;
-        _video = video;
+        _wantsPlaying = wasPlaying;
+        _controlsVisible = true;
+        _showPlayIconBriefly();
       });
-    } catch (e, st) {
-      if (!mounted) return;
-      setState(() => _error = '播放失败：$e');
-      await context.read<FieldErrorLog>().report(
-        title: '播放失败',
-        error: 'source=$source\n$e',
-        stackTrace: st,
-        contextLabel: '全屏播放 · ${widget.item.label}',
-        showBanner: false,
-      );
+      _armChromeHide();
     }
   }
 
-  Future<void> _togglePlay() async {
-    final p = _player;
-    if (p == null) return;
-    await p.playOrPause();
-    setState(() {});
+  bool _canSeek(VlcPlayerValue value) {
+    final c = _controller;
+    return !_closing &&
+        c != null &&
+        c.isAttached &&
+        !value.hasError &&
+        value.duration > Duration.zero;
   }
 
-  Future<void> _seekRelative(Duration delta) async {
-    final p = _player;
-    if (p == null) return;
-    final next = p.state.position + delta;
-    final clamped = next < Duration.zero
-        ? Duration.zero
-        : (p.state.duration > Duration.zero && next > p.state.duration
-              ? p.state.duration
-              : next);
-    await p.seek(clamped);
+  Future<void> _seekToSeconds(double seconds, VlcPlayerValue value) async {
+    final c = _controller;
+    if (c == null || !c.isAttached) return;
+    if (!_canSeek(value)) return;
+    final maxMs = value.duration.inMilliseconds;
+    final safeMax = math.max(0, maxMs - _seekEndMarginMs);
+    _pendingSeekMs = (seconds * 1000).round().clamp(0, safeMax).toInt();
+    if (_seeking) return;
+    _seeking = true;
+    try {
+      while (_pendingSeekMs != null && !_closing && mounted) {
+        final ms = _pendingSeekMs!;
+        _pendingSeekMs = null;
+        final ok = await _runPlayerCommand(
+          () => c.seekTo(Duration(milliseconds: ms)),
+        );
+        if (!ok) break;
+      }
+    } finally {
+      _seeking = false;
+    }
   }
 
-  // —— 传输进度 ——
+  void _onScrubStart(DragStartDetails details, VlcPlayerValue value) {
+    if (!_canSeek(value)) return;
+    _holdChrome();
+    setState(() {
+      _controlsVisible = true;
+      _hidePlayIcon();
+      _scrubStartDx = details.localPosition.dx;
+      _scrubOriginSeconds = value.position.inMilliseconds / 1000;
+      _scrubPreviewSeconds = _scrubOriginSeconds;
+    });
+  }
+
+  void _onScrubUpdate(
+    DragUpdateDetails details,
+    VlcPlayerValue value,
+    double width,
+  ) {
+    if (_scrubPreviewSeconds == null || width <= 0) return;
+    if (!_canSeek(value)) return;
+    final durationSeconds = value.duration.inMilliseconds / 1000;
+    final dx = details.localPosition.dx - _scrubStartDx;
+    final next = (_scrubOriginSeconds + (dx / width) * durationSeconds).clamp(
+      0.0,
+      durationSeconds,
+    );
+    setState(() => _scrubPreviewSeconds = next);
+  }
+
+  Future<void> _onScrubEnd(VlcPlayerValue value) async {
+    final preview = _scrubPreviewSeconds;
+    if (preview == null) return;
+    setState(() => _scrubPreviewSeconds = null);
+    final latest = _controller?.value ?? value;
+    try {
+      await _seekToSeconds(preview, latest);
+    } finally {
+      if (mounted && !_closing) {
+        setState(() => _controlsVisible = true);
+        _armChromeHide();
+      }
+    }
+  }
+
+  void _cancelScrub() {
+    if (_scrubPreviewSeconds == null || !mounted) return;
+    setState(() {
+      _scrubPreviewSeconds = null;
+      _controlsVisible = true;
+    });
+    _armChromeHide();
+  }
+
+  Future<bool> _runPlayerCommand(Future<void> Function() command) async {
+    try {
+      await command();
+      return true;
+    } catch (_) {
+      if (!mounted) return false;
+      _snack('播放控制失败');
+      return false;
+    }
+  }
 
   void _beginTransfer(_TransferKind kind) {
     _transferKind = kind;
@@ -203,6 +396,7 @@ class _FullscreenPlayerOverlayState extends State<FullscreenPlayerOverlay> {
     _speedBps = 0;
     _lastRecv = 0;
     _lastSpeedAt = DateTime.now();
+    _holdChrome();
     _controlsVisible = true;
   }
 
@@ -226,7 +420,11 @@ class _FullscreenPlayerOverlayState extends State<FullscreenPlayerOverlay> {
 
   void _endTransfer() {
     if (!mounted) return;
-    setState(() => _transferKind = null);
+    setState(() {
+      _transferKind = null;
+      _controlsVisible = true;
+    });
+    _armChromeHide();
   }
 
   Future<void> _download() async {
@@ -253,14 +451,9 @@ class _FullscreenPlayerOverlayState extends State<FullscreenPlayerOverlay> {
       _localChanged = true;
       if (!mounted) return;
       _snack('已保存 ${widget.item.label}');
-    } catch (e, st) {
+    } catch (e) {
       if (!mounted) return;
-      await context.read<FieldErrorLog>().report(
-        title: '下载失败',
-        error: e,
-        stackTrace: st,
-        contextLabel: '下载 · ${widget.item.name}',
-      );
+      _snack('下载失败：$e');
     } finally {
       _endTransfer();
     }
@@ -303,14 +496,9 @@ class _FullscreenPlayerOverlayState extends State<FullscreenPlayerOverlay> {
             ? null
             : box.localToGlobal(Offset.zero) & box.size,
       );
-    } catch (e, st) {
+    } catch (e) {
       if (!mounted) return;
-      await context.read<FieldErrorLog>().report(
-        title: '分享失败',
-        error: e,
-        stackTrace: st,
-        contextLabel: '全屏播放 · ${widget.item.label}',
-      );
+      _snack('分享失败：$e');
     } finally {
       _sharing = false;
     }
@@ -342,29 +530,26 @@ class _FullscreenPlayerOverlayState extends State<FullscreenPlayerOverlay> {
     );
     if (ok != true || !mounted) return;
     try {
-      await _player?.pause();
+      final c = _controller;
+      if (c != null && c.isAttached) {
+        try {
+          await c.pause();
+        } catch (_) {}
+      }
       await store.deleteFile(path);
       _localPath = null;
       _localChanged = true;
       if (!mounted) return;
       _restoreSystemUi();
       Navigator.of(context).pop(true);
-    } catch (e, st) {
+    } catch (e) {
       if (!mounted) return;
-      await context.read<FieldErrorLog>().report(
-        title: '删除失败',
-        error: e,
-        stackTrace: st,
-        contextLabel: '删除 · ${widget.item.name}',
-      );
+      _snack('删除失败：$e');
     }
   }
 
   void _snack(String text) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(text), duration: const Duration(seconds: 2)),
-    );
+    if (mounted) showToast(context, text);
   }
 
   Future<void> _toggleLandscape() async {
@@ -395,22 +580,48 @@ class _FullscreenPlayerOverlayState extends State<FullscreenPlayerOverlay> {
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   }
 
-  void _close() {
-    _player?.pause();
+  Future<void> _close() async {
+    if (_closing) return;
+    final sw = Stopwatch()..start();
+    _holdChrome();
+    setState(() {
+      _closing = true;
+      _scrubPreviewSeconds = null;
+    });
+    _pendingSeekMs = null;
+    final navigator = Navigator.of(context, rootNavigator: true);
+
+    while (_seeking && sw.elapsed < _closeWaitLimit) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+
+    final c = _controller;
+    if (c != null && c.isAttached) {
+      try {
+        await c.pause().timeout(_closeWaitLimit);
+      } catch (_) {}
+    }
+
     _restoreSystemUi();
-    Navigator.of(context).pop(_localChanged);
+    if (navigator.canPop()) {
+      navigator.pop(_localChanged);
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _closing = true;
+    _pendingSeekMs = null;
+    _chromeTicker?.cancel();
+    _chromeTicker = null;
     _restoreSystemUi();
-    for (final s in _subs) {
-      s.cancel();
+    final c = _controller;
+    _controller = null;
+    if (c != null) {
+      c.removeListener(_onControllerChanged);
+      c.dispose();
     }
-    final p = _player;
-    _player = null;
-    _video = null;
-    p?.dispose();
     super.dispose();
   }
 
@@ -432,6 +643,39 @@ class _FullscreenPlayerOverlayState extends State<FullscreenPlayerOverlay> {
     return '${(mb / 1024).toStringAsFixed(2)} GB';
   }
 
+  Widget _barButton({
+    required String tooltip,
+    required VoidCallback? onPressed,
+    required IconData icon,
+    Color color = Colors.white,
+  }) {
+    return IconButton(
+      tooltip: tooltip,
+      onPressed: onPressed,
+      // 点击区域 44，视觉上是 34 的灰色半透明圆底，相邻按钮之间留出间距
+      icon: Container(
+        width: 34,
+        height: 34,
+        alignment: Alignment.center,
+        decoration: const BoxDecoration(
+          shape: BoxShape.circle,
+          color: _barButtonBg,
+        ),
+        child: Icon(icon, color: color, size: 20),
+      ),
+      alignment: Alignment.center,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints.tightFor(width: 44, height: 44),
+      style: IconButton.styleFrom(
+        alignment: Alignment.center,
+        padding: EdgeInsets.zero,
+        minimumSize: const Size(44, 44),
+        fixedSize: const Size(44, 44),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+    );
+  }
+
   Widget _buildFloatingActionBar() {
     final canDownload =
         widget.item.remoteUrl != null &&
@@ -439,56 +683,49 @@ class _FullscreenPlayerOverlayState extends State<FullscreenPlayerOverlay> {
         widget.localStore != null;
     final downloaded = _localPath != null;
     final canDelete = downloaded && widget.localStore != null;
+    final busyColor = (downloaded || _transferring)
+        ? Colors.white38
+        : Colors.white;
     return Material(
-      color: Colors.black54,
+      color: _chromeBg,
       child: SafeArea(
         bottom: false,
         child: SizedBox(
           height: _actionBarHeight,
           child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              IconButton(
+              _barButton(
                 tooltip: '关闭',
-                onPressed: _close,
-                icon: const Icon(Icons.close, color: Colors.white),
+                onPressed: () => unawaited(_close()),
+                icon: Icons.close,
               ),
               Expanded(
                 child: Text(
                   widget.item.label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Colors.white70),
+                  style: const TextStyle(color: Colors.white70, height: 1),
                 ),
               ),
-              IconButton(
+              _barButton(
                 tooltip: _landscape ? '退出全屏' : '全屏',
                 onPressed: _toggleLandscape,
-                icon: Icon(
-                  _landscape ? Icons.fullscreen_exit : Icons.fullscreen,
-                  color: Colors.white,
-                ),
+                icon: _landscape ? Icons.fullscreen_exit : Icons.fullscreen,
               ),
-              IconButton(
-                tooltip: '分享',
-                onPressed: _share,
-                icon: const Icon(Icons.ios_share, color: Colors.white),
-              ),
+              _barButton(tooltip: '分享', onPressed: _share, icon: Icons.share),
               if (canDownload)
-                IconButton(
+                _barButton(
                   tooltip: downloaded ? '已下载' : '下载',
                   onPressed: (downloaded || _transferring) ? null : _download,
-                  icon: Icon(
-                    downloaded ? Icons.download_done : Icons.download,
-                    color: (downloaded || _transferring)
-                        ? Colors.white38
-                        : Colors.white,
-                  ),
+                  icon: downloaded ? Icons.download_done : Icons.download,
+                  color: busyColor,
                 ),
               if (canDelete)
-                IconButton(
+                _barButton(
                   tooltip: '删除',
                   onPressed: _transferring ? null : _confirmDelete,
-                  icon: const Icon(Icons.delete_outline, color: Colors.white),
+                  icon: Icons.delete_outline,
                 ),
             ],
           ),
@@ -497,7 +734,6 @@ class _FullscreenPlayerOverlayState extends State<FullscreenPlayerOverlay> {
     );
   }
 
-  /// 紧贴 ActionBar 下缘的传输进度（已下 / 总量 / 速度）
   Widget _buildTransferStrip() {
     final kind = _transferKind;
     if (kind == null) return const SizedBox.shrink();
@@ -508,9 +744,11 @@ class _FullscreenPlayerOverlayState extends State<FullscreenPlayerOverlay> {
         ? '${_fmtBytes(_recv)} / ${_fmtBytes(_total)}'
         : _fmtBytes(_recv);
     final speedText = _speedBps > 0 ? '${_fmtBytes(_speedBps)}/s' : '--';
-    final pct = progress == null ? '' : ' ${(progress * 100).toStringAsFixed(0)}%';
+    final pct = progress == null
+        ? ''
+        : ' ${(progress * 100).toStringAsFixed(0)}%';
     return Material(
-      color: Colors.black54,
+      color: _chromeBg,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -521,23 +759,17 @@ class _FullscreenPlayerOverlayState extends State<FullscreenPlayerOverlay> {
             color: Colors.lightBlueAccent,
           ),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
-            child: Row(
-              children: [
-                Text(
-                  '$label$pct',
-                  style: const TextStyle(color: Colors.white, fontSize: 11),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    '$sizeText · $speedText',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Colors.white70, fontSize: 11),
-                  ),
-                ),
-              ],
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            child: Text(
+              '$label$pct  $sizeText · $speedText',
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 12,
+                height: 1,
+              ),
             ),
           ),
         ],
@@ -545,84 +777,53 @@ class _FullscreenPlayerOverlayState extends State<FullscreenPlayerOverlay> {
     );
   }
 
-  Widget _buildControls(Player p) {
-    final durationMs = p.state.duration.inMilliseconds;
-    final positionMs = p.state.position.inMilliseconds.clamp(
-      0,
-      durationMs > 0 ? durationMs : 0,
-    );
+  Widget _buildBottomBar(VlcPlayerValue v) {
+    final durationSeconds = v.duration.inMilliseconds / 1000;
+    final positionSeconds = v.position.inMilliseconds / 1000;
+    final hasTimeline = durationSeconds > 0;
+    final preview = _scrubPreviewSeconds;
+    final shownSeconds = hasTimeline
+        ? (preview ?? positionSeconds).clamp(0.0, durationSeconds)
+        : 0.0;
+    final progress = hasTimeline
+        ? (shownSeconds / durationSeconds).clamp(0.0, 1.0)
+        : 0.0;
+    final played = Duration(milliseconds: (shownSeconds * 1000).round());
     return Material(
-      color: Colors.black54,
+      color: _chromeBg,
       child: SafeArea(
         top: false,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+          child: Row(
             children: [
-              if (durationMs > 0)
-                SliderTheme(
-                  data: SliderTheme.of(context).copyWith(
-                    trackHeight: 2,
-                    overlayShape: SliderComponentShape.noOverlay,
-                    thumbShape: const RoundSliderThumbShape(
-                      enabledThumbRadius: 5,
-                    ),
-                  ),
-                  child: SizedBox(
-                    height: 24,
-                    child: Slider(
-                      value: positionMs.toDouble(),
-                      max: durationMs.toDouble(),
-                      onChanged: (x) =>
-                          p.seek(Duration(milliseconds: x.round())),
-                    ),
-                  ),
+              SizedBox(
+                width: 48,
+                child: Text(
+                  _fmtTime(played),
+                  style: const TextStyle(color: Colors.white70, fontSize: 12),
                 ),
-              Row(
-                children: [
-                  Text(
-                    '${_fmtTime(p.state.position)} / ${_fmtTime(p.state.duration)}',
-                    style: const TextStyle(color: Colors.white70, fontSize: 11),
-                  ),
-                  const Spacer(),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(
-                      minWidth: 36,
-                      minHeight: 36,
-                    ),
-                    onPressed: () =>
-                        _seekRelative(const Duration(seconds: -10)),
-                    icon: const Icon(Icons.replay_10, color: Colors.white),
-                  ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(
-                      minWidth: 40,
-                      minHeight: 40,
-                    ),
-                    onPressed: _togglePlay,
-                    icon: Icon(
-                      p.state.playing ? Icons.pause : Icons.play_arrow,
-                      color: Colors.white,
-                      size: 28,
-                    ),
-                  ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(
-                      minWidth: 36,
-                      minHeight: 36,
-                    ),
-                    onPressed: () =>
-                        _seekRelative(const Duration(seconds: 10)),
-                    icon: const Icon(Icons.forward_10, color: Colors.white),
-                  ),
-                ],
+              ),
+              Expanded(
+                child: hasTimeline
+                    ? ClipRRect(
+                        borderRadius: BorderRadius.circular(2),
+                        child: LinearProgressIndicator(
+                          value: progress,
+                          minHeight: 3,
+                          backgroundColor: Colors.white24,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const SizedBox(height: 3),
+              ),
+              SizedBox(
+                width: 48,
+                child: Text(
+                  hasTimeline ? _fmtTime(v.duration) : '--:--',
+                  textAlign: TextAlign.right,
+                  style: const TextStyle(color: Colors.white70, fontSize: 12),
+                ),
               ),
             ],
           ),
@@ -631,83 +832,157 @@ class _FullscreenPlayerOverlayState extends State<FullscreenPlayerOverlay> {
     );
   }
 
+  Widget _buildCenterPlayButton(VlcPlayerValue v) {
+    final playing = _isShowingPlaying(v);
+    final canControl = _controller?.isAttached == true && !v.hasError;
+    return Material(
+      color: Colors.black45,
+      shape: const CircleBorder(),
+      child: IconButton(
+        tooltip: playing ? '暂停' : '播放',
+        onPressed: canControl ? () => unawaited(_togglePlayPause(v)) : null,
+        iconSize: 48,
+        color: Colors.white,
+        disabledColor: Colors.white38,
+        icon: Icon(playing ? Icons.pause : Icons.play_arrow),
+      ),
+    );
+  }
+
+  Widget _buildScrubOverlay(VlcPlayerValue v) {
+    final preview = _scrubPreviewSeconds;
+    if (preview == null || v.duration <= Duration.zero) {
+      return const SizedBox.shrink();
+    }
+    final played = Duration(milliseconds: (preview * 1000).round());
+    return IgnorePointer(
+      child: Center(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: _chromeBg,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            child: Text(
+              '${_fmtTime(played)} / ${_fmtTime(v.duration)}',
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 18,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final p = _player;
-    final v = _video;
-    final showCenterLoading =
-        _error == null && (!_hasFrame) && (v == null || p != null);
-    final topInset = MediaQuery.paddingOf(context).top;
+    final c = _controller;
+    final showCenterLoading = _error == null && !_hasFrame && c != null;
+    final showChrome = _controlsVisible || _transferring;
+    final width = MediaQuery.sizeOf(context).width;
 
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _close();
+        if (!didPop) unawaited(_close());
       },
       child: Material(
         color: Colors.black,
         child: Stack(
           fit: StackFit.expand,
           children: [
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () =>
-                  setState(() => _controlsVisible = !_controlsVisible),
-              child: Center(
-                child: AspectRatio(
-                  aspectRatio: _landscape
-                      ? MediaQuery.sizeOf(context).aspectRatio
-                      : 16 / 9,
-                  child: _error != null
-                      ? Padding(
-                          padding: const EdgeInsets.all(24),
-                          child: Text(
-                            _error!,
-                            style: const TextStyle(color: Colors.white70),
-                            textAlign: TextAlign.center,
-                          ),
-                        )
-                      : v == null
-                      ? const SizedBox.shrink()
-                      : Video(controller: v, controls: NoVideoControls),
+            if (_error != null)
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Text(
+                    _error!,
+                    style: const TextStyle(color: Colors.white70),
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              )
+            else if (c != null) ...[
+              Positioned.fill(
+                child: IgnorePointer(child: VlcPlayer(controller: c)),
+              ),
+              Positioned.fill(
+                child: ValueListenableBuilder<VlcPlayerValue>(
+                  valueListenable: c,
+                  builder: (context, value, _) {
+                    return Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => unawaited(_onVideoTap(value)),
+                          onHorizontalDragStart: (d) => _onScrubStart(d, value),
+                          onHorizontalDragUpdate: (d) =>
+                              _onScrubUpdate(d, value, width),
+                          onHorizontalDragEnd: (_) =>
+                              unawaited(_onScrubEnd(value)),
+                          onHorizontalDragCancel: _cancelScrub,
+                        ),
+                        if (_playIconVisible && _scrubPreviewSeconds == null)
+                          Center(child: _buildCenterPlayButton(value)),
+                        _buildScrubOverlay(value),
+                      ],
+                    );
+                  },
                 ),
               ),
-            ),
+            ],
             if (showCenterLoading)
-              const Center(
-                child: SizedBox(
-                  width: 28,
-                  height: 28,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: Colors.white,
+              const IgnorePointer(
+                child: Center(
+                  child: SizedBox(
+                    width: 28,
+                    height: 28,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
                   ),
                 ),
               ),
-            // 顶栏 + 传输进度：进度条紧贴顶栏下缘；传输中顶栏保持可见
             Positioned(
               top: 0,
               left: 0,
               right: 0,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (_controlsVisible || _transferring)
-                    _buildFloatingActionBar()
-                  else
-                    SizedBox(height: topInset),
-                  _buildTransferStrip(),
-                ],
+              child: AnimatedOpacity(
+                opacity: showChrome ? 1 : 0,
+                duration: const Duration(milliseconds: 180),
+                child: IgnorePointer(
+                  ignoring: !showChrome,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _buildFloatingActionBar(),
+                      _buildTransferStrip(),
+                    ],
+                  ),
+                ),
               ),
             ),
-            if (_controlsVisible && p != null && _error == null)
+            if (c != null && _error == null)
               Positioned(
                 left: 0,
                 right: 0,
                 bottom: 0,
-                child: StreamBuilder(
-                  stream: p.stream.position,
-                  builder: (context, _) => _buildControls(p),
+                child: AnimatedOpacity(
+                  opacity: showChrome ? 1 : 0,
+                  duration: const Duration(milliseconds: 180),
+                  child: IgnorePointer(
+                    ignoring: !showChrome,
+                    child: ValueListenableBuilder<VlcPlayerValue>(
+                      valueListenable: c,
+                      builder: (context, value, _) => _buildBottomBar(value),
+                    ),
+                  ),
                 ),
               ),
           ],

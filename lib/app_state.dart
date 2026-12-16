@@ -24,9 +24,6 @@ class AppState extends ChangeNotifier {
   String deviceHost = DeviceEndpoints.primaryHost;
   String? statusMessage;
 
-  /// 实时预览本机画面是否翻转 180°（不发设备命令）
-  bool liveFlip180 = false;
-
   Future<void> bootstrap() async {
     device.activeHost = deviceHost;
     deviceOnline = false;
@@ -65,7 +62,7 @@ class AppState extends ChangeNotifier {
   }
 
   /// 切 Tab / 设置动作前确认：已在线则直接 true；否则短探测一次。
-  /// Debug 一律视为已连接，方便自测 RTSP / UI，不探测记录仪。
+  /// Debug 一律视为已连接，方便自测 UI，不探测记录仪。
   Future<bool> ensureConnected() async {
     if (kDebugMode) return true;
     if (deviceOnline) return true;
@@ -82,17 +79,6 @@ class AppState extends ChangeNotifier {
   void markDeviceOnline(bool online) {
     if (deviceOnline == online) return;
     deviceOnline = online;
-    notifyListeners();
-  }
-
-  void setLiveFlip180(bool value) {
-    if (liveFlip180 == value) return;
-    liveFlip180 = value;
-    notifyListeners();
-  }
-
-  void setStatus(String? message) {
-    statusMessage = message;
     notifyListeners();
   }
 }
