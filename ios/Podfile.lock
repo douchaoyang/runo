@@ -1,9 +1,9 @@
 PODS:
   - Flutter (1.0.0)
-  - MobileVLCKit (3.7.4)
+  - MobileVLCKit (3.7.3)
   - vlc_player (2.1.2):
     - Flutter
-    - MobileVLCKit (= 3.7.4)
+    - MobileVLCKit (= 3.7.3)
 
 DEPENDENCIES:
   - Flutter (from `Flutter`)
@@ -21,8 +21,8 @@ EXTERNAL SOURCES:
 
 SPEC CHECKSUMS:
   Flutter: cabc95a1d2626b1b06e7179b784ebcf0c0cde467
-  MobileVLCKit: 28e57142eba37369546827202ea48d3e052b4556
-  vlc_player: 2b1537ce7aa6dc9584f3c7348994e0d7dc47c564
+  MobileVLCKit: 73d7ddb52238b6885b70b0f281cae75a0a6e3ac0
+  vlc_player: f1d0a67c227630fc91c7d8e461455b473f08472e
 
 PODFILE CHECKSUM: ce2a4dd764e1c7aeed6a7cdc5e61d092b6dc6d32
 
