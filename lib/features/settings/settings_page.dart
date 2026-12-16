@@ -43,7 +43,7 @@ class _SettingsPageState extends State<SettingsPage> {
       children: [
         Text('记录仪', style: theme.textTheme.titleMedium),
         const SizedBox(height: 8),
-        Text('连接记录仪热点后可同步设备时钟。', style: theme.textTheme.bodySmall),
+        Text('连接记录仪热点后可同步设备时间。', style: theme.textTheme.bodySmall),
         const SizedBox(height: 12),
         OutlinedButton(
           onPressed: _busy ? null : _syncDeviceTime,
