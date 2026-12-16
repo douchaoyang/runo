@@ -489,12 +489,14 @@ class _FullscreenPlayerOverlayState extends State<FullscreenPlayerOverlay>
       }
       if (!mounted) return;
       final box = context.findRenderObject() as RenderBox?;
-      await Share.shareXFiles(
-        [XFile(path)],
-        subject: widget.item.label,
-        sharePositionOrigin: box == null
-            ? null
-            : box.localToGlobal(Offset.zero) & box.size,
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [XFile(path)],
+          subject: widget.item.label,
+          sharePositionOrigin: box == null
+              ? null
+              : box.localToGlobal(Offset.zero) & box.size,
+        ),
       );
     } catch (e) {
       if (!mounted) return;
